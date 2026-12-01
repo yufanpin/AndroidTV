@@ -160,6 +160,122 @@ class ReadyStallWatchTest {
     }
 
     @Test
+    fun `no playback stall recovers when playback expected but nothing plays`() = runTest {
+        val stalls = mutableListOf<String>()
+
+        val watch = ReadyStallWatch(
+            scope = this,
+            getPlayerSnapshot = {
+                PlayerSnapshot(
+                    isReady = true,
+                    playWhenReady = false,
+                    currentPositionMs = 0L,
+                    isPlaying = false
+                )
+            },
+            getNowMs = { testScheduler.currentTime },
+            getTotalRxBytes = { 0L },
+            getPlaylistFingerprint = { "same" },
+            onPlaylistChanged = {},
+            getAudioGain = { 1.6f },
+            onAudioGainChanged = {},
+            onReadyStallDetected = {},
+            onSpeedText = {},
+            onHeartbeat = {},
+            logWarning = { _ -> },
+            onPlaybackStalled = { stalls += it }
+        )
+
+        watch.setPlaybackExpected(true)
+        watch.startReadyStallWatch(lastRecoveryAtMs = 0L)
+
+        advanceTimeBy(14999)
+        runCurrent()
+        assertTrue(stalls.isEmpty())
+
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf("no_playback"), stalls)
+        watch.cancel()
+    }
+
+    @Test
+    fun `no playback stall is ignored while bytes keep arriving`() = runTest {
+        var rxBytes = 0L
+        val stalls = mutableListOf<String>()
+
+        val watch = ReadyStallWatch(
+            scope = this,
+            getPlayerSnapshot = {
+                PlayerSnapshot(
+                    isReady = true,
+                    playWhenReady = true,
+                    currentPositionMs = 0L,
+                    isPlaying = false
+                )
+            },
+            getNowMs = { testScheduler.currentTime },
+            getTotalRxBytes = { rxBytes },
+            getPlaylistFingerprint = { "same" },
+            onPlaylistChanged = {},
+            getAudioGain = { 1.6f },
+            onAudioGainChanged = {},
+            onReadyStallDetected = {},
+            onSpeedText = {},
+            onHeartbeat = {},
+            logWarning = { _ -> },
+            onPlaybackStalled = { stalls += it }
+        )
+
+        watch.setPlaybackExpected(true)
+        watch.startReadyStallWatch(lastRecoveryAtMs = 0L)
+        repeat(6) {
+            advanceTimeBy(5000)
+            rxBytes += 200_000L
+            runCurrent()
+        }
+
+        assertTrue(stalls.isEmpty())
+        watch.cancel()
+    }
+
+    @Test
+    fun `no playback stall is ignored when playback is not expected`() = runTest {
+        val stalls = mutableListOf<String>()
+
+        val watch = ReadyStallWatch(
+            scope = this,
+            getPlayerSnapshot = {
+                PlayerSnapshot(
+                    isReady = true,
+                    playWhenReady = false,
+                    currentPositionMs = 0L,
+                    isPlaying = false
+                )
+            },
+            getNowMs = { testScheduler.currentTime },
+            getTotalRxBytes = { 0L },
+            getPlaylistFingerprint = { "same" },
+            onPlaylistChanged = {},
+            getAudioGain = { 1.6f },
+            onAudioGainChanged = {},
+            onReadyStallDetected = {},
+            onSpeedText = {},
+            onHeartbeat = {},
+            logWarning = { _ -> },
+            onPlaybackStalled = { stalls += it }
+        )
+
+        watch.setPlaybackExpected(false)
+        watch.startReadyStallWatch(lastRecoveryAtMs = 0L)
+        advanceTimeBy(120000)
+        runCurrent()
+
+        assertTrue(stalls.isEmpty())
+        watch.cancel()
+    }
+
+    @Test
     fun `audio gain watcher fires only after persisted gain changes`() = runTest {
         var gain = 1.6f
         val gainChanges = mutableListOf<Float>()

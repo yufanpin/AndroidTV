@@ -48,6 +48,9 @@ class MainActivity : AppCompatActivity() {
     private var lastPlaylistFingerprint: String? = null
     private var activePlaylistSource = "local assets/channels.m3u"
 
+    /** 本次退到后台是否是我们主动暂停了播放；回到前台据此决定要不要接着播 */
+    private var pausedByLifecycle = false
+
     /** SurfaceHolder.Callback ȷ�����洴��/�ؽ�ʱ������ʱ��棬�ƹ� Amlogic HWC ������� bug */
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
@@ -202,7 +205,12 @@ class MainActivity : AppCompatActivity() {
             },
             onSpeedText = { text -> binding.netSpeedText.text = text },
             onHeartbeat = { message -> FileLogStore.i(TAG, message) },
-            logWarning = { message -> AppLogStore.w(TAG, message) }
+            logWarning = { message -> AppLogStore.w(TAG, message) },
+            onPlaybackStalled = { reason ->
+                AppLogStore.w(TAG, "Playback stall recovery: $reason, replaying current source")
+                FileLogStore.w(TAG, "Playback stall recovery: $reason, replaying current source")
+                channelSwitcher.playCurrentSource(resetAttempts = true)
+            }
         )
         inputHandler = InputHandler(
             scope = scope,
@@ -294,11 +302,16 @@ class MainActivity : AppCompatActivity() {
         FileLogStore.i(TAG, "onStop")
         // Keep SurfaceHolder.Callback registered - it will receive surfaceCreated on resume
         super.onStop()
+        // 只记录"我们自己暂停过"，避免把本来就没在播的状态也算进来
+        pausedByLifecycle = PlayerManager.playWhenReady
+        readyStallWatch.setPlaybackExpected(false)
         PlayerManager.pause()
     }
 
     override fun onDestroy() {
         FileLogStore.i(TAG, "onDestroy isFinishing=$isFinishing")
+        pausedByLifecycle = false
+        readyStallWatch.setPlaybackExpected(false)
         PlayerManager.setEvents(null)
         PlayerManager.setSurface(null)
         binding.playerSurface.alpha = 0f
@@ -344,6 +357,7 @@ class MainActivity : AppCompatActivity() {
             val msg = "Loaded ${channelGroups.size} channel groups"
             AppLogStore.i(TAG, msg)
             FileLogStore.i(TAG, msg)
+            readyStallWatch.setPlaybackExpected(true)
             channelSwitcher.playCurrentSource(resetAttempts = true)
         }
     }
@@ -398,7 +412,33 @@ class MainActivity : AppCompatActivity() {
                 PlayerManager.setSurface(surface)
             }
             binding.playerSurface.requestFocus()
+            // surface 就绪之后再决定是否恢复播放，否则会 bind 到失效的 surface 上
+            resumePlaybackIfPaused()
         }
+    }
+
+    /**
+     * 回到前台时恢复播放。
+     *
+     * 之前的实现只在 onStop 里 pause()，onStart 只重绑 surface，于是一次短暂的后台切换
+     * 就会让画面永久停在黑屏（解码器还在空转刷异常）。这里在 surface 就绪后重放当前源：
+     * 直播流暂停超过十来秒后缓冲分片已失效，用 start() 续播多半会卡在旧位置，
+     * 重新 prepare 反而更可靠，代价是 1–2 秒起播缓冲。
+     */
+    private fun resumePlaybackIfPaused() {
+        if (!pausedByLifecycle) return
+        pausedByLifecycle = false
+
+        if (channelGroups.isEmpty() || currentChannelIndex !in channelGroups.indices) {
+            FileLogStore.i(TAG, "resume skipped: no channel loaded yet")
+            return
+        }
+
+        val name = channelGroups[currentChannelIndex].name
+        FileLogStore.i(TAG, "resume playback after background: $name")
+        AppLogStore.i(TAG, "resume playback after background: $name")
+        readyStallWatch.setPlaybackExpected(true)
+        channelSwitcher.switchChannelImmediately(currentChannelIndex)
     }
 
     private fun toggleBackendInfo() {
