@@ -12,9 +12,6 @@ object LocalAdminServerManager {
     @Volatile
     private var server: LocalAdminServer? = null
 
-    @Volatile
-    private var lastStartError: String? = null
-
     fun start(context: Context) {
         if (server != null) return
 
@@ -24,11 +21,9 @@ object LocalAdminServerManager {
             val created = LocalAdminServer(context.applicationContext, PORT)
             created.start(2000, false)
             server = created
-            lastStartError = null
             AppLogStore.i(TAG, "Local admin server started on port $PORT")
             FileLogStore.i(TAG, "Local admin server started on port $PORT")
         }.onFailure {
-            lastStartError = it.message ?: it.javaClass.simpleName
             AppLogStore.e(TAG, "Local admin server start failed", it)
             FileLogStore.w(TAG, "Local admin server start failed", it)
         }
@@ -42,6 +37,18 @@ object LocalAdminServerManager {
     }
 
     fun getPort(): Int = PORT
+
+    fun getLocalIpv4Address(): String? {
+        return runCatching {
+            Collections.list(NetworkInterface.getNetworkInterfaces())
+                .asSequence()
+                .filter { it.isUp && !it.isLoopback }
+                .flatMap { Collections.list(it.inetAddresses).asSequence() }
+                .filterIsInstance<Inet4Address>()
+                .firstOrNull { !it.isLoopbackAddress }
+                ?.hostAddress
+        }.getOrNull()
+    }
 
     fun getAdminUrl(): String {
         val ip = getLocalIpv4Address() ?: "127.0.0.1"
