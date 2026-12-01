@@ -45,7 +45,7 @@ CI 位于 `.github/workflows/android.yml`，推送 main/master、开 PR 或手�
 ### 测试约定（重要）
 
 - 测试全部是纯 JVM 单元测试（JUnit4 + `kotlinx-coroutines-test` 虚拟时间），不依赖设备、模拟器、Robolectric。
-- **部分测试是"源码断言"测试**：用 `java.io.File("src/main/java/...")` 读取源码/布局/manifest 文本，断言其中包含某些字符串（如 `PlayerManagerSourceTest`、`AdminFeatureSourceTest`、`SplashSourceTest`、`ChannelAdapterTest`、`LocalAdminServerManagerTest`）。因此：
+- **部分测试是"源码断言"测试**：用 `java.io.File("src/main/java/...")` 读取源码/布局/manifest 文本，断言其中包含某些字符串（如 `PlayerManagerSourceTest`、`AdminFeatureSourceTest`、`SplashSourceTest`、`LocalAdminServerManagerTest`）。因此：
   - 改这些文件的相关代码时，**必须同步更新对应测试里的字面量**，否则重构/改名会莫名挂测试。
   - 这些相对路径以 `app/` 模块目录为工作目录解析；不要在别处运行 JUnit 测试。
 - 真正的逻辑测试用注入式构造（如 `ChannelSwitcher(scope, getChannelGroups, ...)`）和虚拟时间 `advanceTimeBy`，测试中不要引入真实 `delay`。
@@ -77,17 +77,16 @@ powershell -c "while(1){sleep 5; adb shell echo alive > $null}"
 | `SplashActivity.kt` | 启动闪屏，约 900ms 后跳转 MainActivity |
 | `MainActivity.kt` | 唯一 Activity：按键处理、切台/切源逻辑、源故障转移、Ready-stall 监控 |
 | `BootReceiver.kt` | 开机自启广播（受 Web 后台开关控制） |
-| `model/Channel.kt` | 频道数据类（name, logoUrl, groupName, streamUrl, epgText） |
+| `model/Channel.kt` | 频道数据类（name, logoUrl, groupName, streamUrl） |
 | `parser/M3U8Parser.kt` | 流式 M3U8 解析器，基于 `BufferedReader.lineSequence()` + Kotlin Flow |
 | `player/PlayerManager.kt` | **全局单例 IJKPlayer**（切台不复建，仅 reset + setDataSource + prepareAsync） |
 | `player/PlayableHostStore.kt` | 智能线路记忆（可播放域名集合，SharedPreferences `playable_hosts`） |
 | `player/PlaybackHistoryStore.kt` | SharedPreferences 持久化上次播放的频道/线路 |
 | `switcher/ChannelSwitcher.kt` | 选源、切台/切源防抖、多源故障转移、加载/缓冲超时 |
-| `monitor/ReadyStallWatch.kt` | ready-stall 检测、网速监控、心跳、播放列表变更监听 |
+| `monitor/ReadyStallWatch.kt` | ready-stall / 无画面看门狗 / 网速 / 心跳 / 播放列表与增益、解码模式监听 |
 | `input/InputHandler.kt` | 数字选台缓冲（900ms 防抖）与频道号悬浮层 |
 | `loader/ChannelLoader.kt` | 拉取 + 同名合并为频道组 + 恢复上次选中 |
 | `data/RemotePlaylistRepository.kt` | 远程/本机候选源探测与拉取 |
-| `ui/ChannelAdapter.kt` | RecyclerView 适配器，DiffUtil + Glide RGB_565 |
 | `util/HttpFetcher.kt` | HTTP 拉取工具 |
 | `web/LocalAdminServer.kt` | NanoHTTPD Web 后台（端口 5220） |
 | `web/LocalAdminServerManager.kt` | 后台生命周期管理 + 播放列表候选 URL |

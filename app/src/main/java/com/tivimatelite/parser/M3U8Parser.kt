@@ -29,8 +29,7 @@ object M3U8Parser {
                                     name = info.name,
                                     logoUrl = info.logoUrl,
                                     groupName = info.groupName,
-                                    streamUrl = line,
-                                    epgText = info.groupName ?: "No EPG data"
+                                    streamUrl = line
                                 )
                             )
                         }

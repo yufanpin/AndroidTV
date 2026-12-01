@@ -19,34 +19,29 @@ object RemotePlaylistRepository {
     private const val TAG = "RemotePlaylistRepo"
 
     @Volatile
-    private var lastProbeInfo = PlaylistProbeInfo(
-        localIp = null,
-        triedUrls = emptyList(),
-        selectedUrl = null
-    )
+    private var lastProbeInfo = PlaylistProbeInfo(localIp = null)
 
     suspend fun loadChannels(): RemotePlaylistResult? = withContext(Dispatchers.IO) {
         val urls = buildCandidateUrls()
         if (urls.isEmpty()) {
-            updateProbeInfo(urls, null)
+            updateProbeInfo()
             return@withContext null
         }
 
         for (url in urls) {
             val loaded = loadFromUrl(url)
             if (loaded != null && loaded.channels.isNotEmpty()) {
-                updateProbeInfo(urls, url)
+                updateProbeInfo()
                 val active = loaded.activeSourceLabel ?: url
                 AppLogStore.i(TAG, "Remote playlist loaded from $active")
                 return@withContext RemotePlaylistResult(
-                    sourceUrl = url,
                     activeSourceLabel = active,
                     channels = loaded.channels
                 )
             }
         }
 
-        updateProbeInfo(urls, null)
+        updateProbeInfo()
         null
     }
 
@@ -64,12 +59,9 @@ object RemotePlaylistRepository {
         return result.toList()
     }
 
-    private fun updateProbeInfo(triedUrls: List<String>, selectedUrl: String?) {
-        lastProbeInfo = PlaylistProbeInfo(
-            localIp = resolveLocalIpv4Address(),
-            triedUrls = triedUrls,
-            selectedUrl = selectedUrl
-        )
+    /** 诊断浮层只用到本机 IP；候选源与选中源的历史没有消费方，故不再保存。 */
+    private fun updateProbeInfo() {
+        lastProbeInfo = PlaylistProbeInfo(localIp = resolveLocalIpv4Address())
     }
 
     private suspend fun loadFromUrl(url: String): LoadedRemotePlaylist? = withContext(Dispatchers.IO) {
@@ -107,7 +99,6 @@ object RemotePlaylistRepository {
     }
 
     data class RemotePlaylistResult(
-        val sourceUrl: String,
         val activeSourceLabel: String,
         val channels: List<Channel>
     )
@@ -117,9 +108,5 @@ object RemotePlaylistRepository {
         val activeSourceLabel: String?
     )
 
-    data class PlaylistProbeInfo(
-        val localIp: String?,
-        val triedUrls: List<String>,
-        val selectedUrl: String?
-    )
+    data class PlaylistProbeInfo(val localIp: String?)
 }

@@ -163,7 +163,7 @@ FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形
 | `SplashActivity.kt` | 启动闪屏，约 900ms 后跳转 MainActivity |
 | `MainActivity.kt` | 唯一 Activity：按键分发、切台/切源、故障转移、ready-stall 监控 |
 | `BootReceiver.kt` | 开机自启广播（受 Web 后台开关控制） |
-| `model/Channel.kt` | 频道数据类（name, logoUrl, groupName, streamUrl, epgText） |
+| `model/Channel.kt` | 频道数据类（name, logoUrl, groupName, streamUrl） |
 | `parser/M3U8Parser.kt` | 流式 M3U8 解析器（`BufferedReader.lineSequence()` + Kotlin Flow） |
 | `player/PlayerManager.kt` | **全局单例 IJKPlayer 封装** + 播放选项 + 状态机 + 事件回调 |
 | `player/PlayableHostStore.kt` | 智能线路记忆（可播放域名集合） |
@@ -173,7 +173,6 @@ FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形
 | `input/InputHandler.kt` | 数字选台缓冲（防抖 900ms）与悬浮层 |
 | `loader/ChannelLoader.kt` | 拉取 + 同名合并为频道组 + 恢复上次选中 |
 | `data/RemotePlaylistRepository.kt` | 远程/本机候选源探测与拉取 |
-| `ui/ChannelAdapter.kt` | RecyclerView 适配器（DiffUtil + Glide RGB_565）。**当前未接线**：`activity_main.xml` 没有频道列表，该类与 `item_channel.xml`、glide/recyclerview 两个依赖目前只为按 `要求.txt` 第三/四部分预留 |
 | `util/HttpFetcher.kt` | HTTP 拉取工具 |
 | `web/LocalAdminServer.kt` | NanoHTTPD Web 后台（端口 5220）：路由 + 状态快照，页面在 `assets/web/` |
 | `assets/web/` | 后台前端：`index.html` / `logs.html` / `admin.css` / `app.js` / `logs.js` |
@@ -208,7 +207,6 @@ FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形
   故恢复时先 `release()` 再重放（见「退后台自动恢复」）
 - **SurfaceView**：裸 `SurfaceView`（`setZOrderMediaOverlay(true)`），直接绑定 `holder.surface`，消除切台黑闪
 - **纯黑背景**：`#000000`，无动画过渡
-- **Glide**：强制 `override(64,64)` + `RGB_565`，列表静止时才加载台标
 - **硬解/原生库异常**：只记录日志不崩溃；原生库加载失败永久置位，避免重试风暴
 - **非削波音频增益**：增益走 avfilter `volume + alimiter` 链（而非直接放大 PCM），峰值被砖墙限幅在 0.95，避免爆音
 - **Ready-stall 兜底**：应对 HLS timeline 不连续导致 `currentPosition` 卡死
@@ -310,19 +308,21 @@ adb uninstall com.tivimatelite
 | `androidx.core:core-ktx` | 1.13.1 | Kotlin 扩展 |
 | `androidx.appcompat:appcompat` | 1.7.0 | AppCompat |
 | `ijkplayer-cmake-release.aar` | k0.8.9 | **播放内核**（本地 AAR） |
-| `androidx.recyclerview:recyclerview` | 1.3.2 | 频道列表 |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.9.0 | 协程 |
-| `com.github.bumptech.glide:glide` | 4.16.0 | 台标加载 |
 | `org.nanohttpd:nanohttpd` | 2.3.1 | Web 后台 |
 
 ---
 
 ## 已知问题
 
-- **HLS timeline 不连续**（部分 `fmt=ts2hls` 实时转码源）：`currentPosition` 卡住时，由 300s ready-stall 兜底切源
+- **HEVC 4K 硬解不稳定**（部分设备的 MediaCodec 实例异常）：表现为**有声音、无画面**或画面卡住，
+  logcat 持续刷 `SDL_AMediaCodecJava_dequeueOutputBuffer: Exception`，而 IJK 仍报 READY、`isPlaying` 为 true，
+  看门狗按状态判断不到。规避：Web 后台把**解码模式**切到「仅软解」后同一路流即可正常出画。
+  该问题与解码开关无关——开关是探测与规避手段。
+- **HLS timeline 不连续**（部分 `fmt=ts2hls` 实时转码源）：`currentPosition` 卡住时，先由 15s 无画面自愈兜底，
+  仍未恢复则 300s ready-stall 切源
 - **单源频道**：所有源失败后按 5-15s 递增间隔重试，最多 3 次，之后放弃直到用户切台
 - **ADB over TCP 约 3 分钟无活动断开**：长测需后台 keepalive
-- **音频增益需重播生效**：IJK 的 `af` 仅在 prepare 时读取，播放中改增益会触发一次重播（伴随短暂 BUFFERING）
 
 ---
 

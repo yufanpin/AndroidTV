@@ -43,22 +43,6 @@ object LocalAdminServerManager {
 
     fun getPort(): Int = PORT
 
-    fun isServerRunning(): Boolean = server != null
-
-    fun getLastStartError(): String? = lastStartError
-
-    fun getLocalIpv4Address(): String? {
-        return runCatching {
-            Collections.list(NetworkInterface.getNetworkInterfaces())
-                .asSequence()
-                .filter { it.isUp && !it.isLoopback }
-                .flatMap { Collections.list(it.inetAddresses).asSequence() }
-                .filterIsInstance<Inet4Address>()
-                .firstOrNull { !it.isLoopbackAddress }
-                ?.hostAddress
-        }.getOrNull()
-    }
-
     fun getAdminUrl(): String {
         val ip = getLocalIpv4Address() ?: "127.0.0.1"
         return "http://$ip:$PORT/"

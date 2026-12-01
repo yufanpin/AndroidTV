@@ -134,20 +134,4 @@ class M3U8ParserTest {
         assertEquals("CCTV 3", result[2].name)
         assertEquals("http://example.com/3.m3u8", result[2].streamUrl)
     }
-
-    @Test
-    fun `parse EXTINF sets epgText from groupName falling back to default`() = runTest {
-        val m3u = """
-            #EXTM3U
-            #EXTINF:-1 tvg-name="CCTV 1" group-title="央视",CCTV 1
-            http://example.com/1.m3u8
-            #EXTINF:-1 tvg-name="CCTV 2",CCTV 2
-            http://example.com/2.m3u8
-        """.trimIndent()
-        val input = ByteArrayInputStream(m3u.toByteArray())
-        val result = M3U8Parser.parse(input).toList()
-        assertEquals(2, result.size)
-        assertEquals("央视", result[0].epgText)
-        assertEquals("No EPG data", result[1].epgText)
-    }
 }

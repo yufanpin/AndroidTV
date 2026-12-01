@@ -6,7 +6,7 @@ import org.junit.Test
 class LocalAdminServerManagerTest {
 
     @Test
-    fun startPath_includesFileLogDiagnosticsAndRunningStateExposure() {
+    fun startPath_logsStartupDiagnostics() {
         val source = java.io.File(
             "src/main/java/com/tivimatelite/web/LocalAdminServerManager.kt"
         ).readText()
@@ -15,14 +15,6 @@ class LocalAdminServerManagerTest {
             "start() should log startup diagnostics to FileLogStore",
             source.contains("FileLogStore.i(TAG, \"Starting local admin server") ||
                 source.contains("FileLogStore.w(TAG, \"Local admin server start failed")
-        )
-        assertTrue(
-            "manager should expose running state for diagnostics",
-            source.contains("fun isServerRunning()")
-        )
-        assertTrue(
-            "manager should expose last start error for diagnostics",
-            source.contains("fun getLastStartError()")
         )
     }
 }
