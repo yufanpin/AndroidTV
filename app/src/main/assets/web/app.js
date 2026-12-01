@@ -27,6 +27,8 @@
     dom.copyBtn = $('copyBtn');
     dom.refreshBtn = $('refreshBtn');
     dom.modeSwitch = $('modeSwitch');
+    dom.decoderSwitch = $('decoderSwitch');
+    dom.decoderNote = $('decoderNote');
     dom.modeNote = $('modeNote');
     dom.gainRange = $('gainRange');
     dom.gainValue = $('gainValue');
@@ -111,6 +113,14 @@
     for (var i = 0; i < modes.length; i++) {
       modes[i].setAttribute('aria-checked', String(modes[i].dataset.mode === s.mode));
     }
+
+    var decoders = dom.decoderSwitch.querySelectorAll('[data-decoder]');
+    for (var d = 0; d < decoders.length; d++) {
+      decoders[d].setAttribute('aria-checked', String(decoders[d].dataset.decoder === s.decoder));
+    }
+    dom.decoderNote.textContent = s.decoder === 'sw'
+      ? '仅软解：全部交给 FFmpeg，兼容性最好，但 4K 可能带不动。'
+      : '硬解优先：设备支持时走 MediaCodec，功耗低、4K 更流畅。';
 
     dom.modeNote.textContent = s.active.fallbackToBuiltin
       ? '已选择「自定义源」但尚未选中任何源，当前实际回退到内置源。'
@@ -278,6 +288,14 @@
       if (!button || !state || button.dataset.mode === state.mode) return;
       var mode = button.dataset.mode;
       mutate(button, post('/mode', { mode: mode }), mode === 'custom' ? '已切换到自定义源' : '已切换到内置源');
+    });
+
+    dom.decoderSwitch.addEventListener('click', function (event) {
+      var button = event.target.closest('[data-decoder]');
+      if (!button || !state || button.dataset.decoder === state.decoder) return;
+      var mode = button.dataset.decoder;
+      mutate(button, post('/decoder/mode', { mode: mode }),
+        mode === 'sw' ? '已切换到仅软解' : '已切换到硬解优先');
     });
 
     dom.gainRange.addEventListener('input', function () {

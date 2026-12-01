@@ -57,6 +57,24 @@ object PlayerManager {
 
     enum class PlaybackState { IDLE, BUFFERING, READY, ENDED }
 
+    /**
+     * 视频解码模式。
+     *
+     * 只有两档，因为 IJK 没有"强制硬解"这个能力：`mediacodec=1` 的语义是"允许使用硬解"，
+     * 一旦某路流的编码或设备不支持，它内部会自己退回 ffmpeg 软解，外部关不掉这个回退。
+     * 所以对外只暴露"硬解优先"与"仅软解"，后者把 `mediacodec` 关掉，用于排查花屏/黑屏。
+     */
+    enum class DecoderMode(val key: String) {
+        AUTO("auto"),
+        SOFTWARE("sw");
+
+        companion object {
+            fun fromKey(value: String?): DecoderMode {
+                return values().firstOrNull { it.key == value } ?: AUTO
+            }
+        }
+    }
+
     /** 播放事件回调（替代 ExoPlayer 的 Player.Listener）。 */
     interface Events {
         fun onError(errorWhat: Int, errorExtra: Int)
@@ -147,14 +165,28 @@ object PlayerManager {
         events = value
     }
 
-    fun play(context: Context, url: String, forceHls: Boolean = false) {
+    /**
+     * 视频解码模式。IJK 选项只在 prepare 时读取，因此修改后需重播当前频道才生效。
+     */
+    @Volatile
+    var decoderMode: DecoderMode = DecoderMode.AUTO
+        private set
+
+    /** 设置解码模式并记日志；越界/未知值由 [DecoderMode.fromKey] 兜底成 AUTO。 */
+    fun setDecoderMode(mode: DecoderMode) {
+        if (decoderMode == mode) return
+        decoderMode = mode
+        AppLogStore.i(TAG, "decoder mode -> ${mode.key}")
+    }
+
+    fun play(context: Context, url: String) {
         val p = getPlayer(context) ?: run {
             AppLogStore.e(TAG, "play() aborted: IjkMediaPlayer 不可用，url=$url")
             return
         }
         currentUrl = url
         playWhenReady = true
-        AppLogStore.i(TAG, "play url=$url forceHls=$forceHls audioGain=$audioGain")
+        AppLogStore.i(TAG, "play url=$url decoder=${decoderMode.key} audioGain=$audioGain")
         setState(PlaybackState.BUFFERING)
         runCatching {
             p.reset()
@@ -238,19 +270,24 @@ object PlayerManager {
     }
 
     /**
-     * IJK 的 IPTV 播放选项：硬解 + 直播低延迟 + 自动重连 + avfilter 音频增益。
+     * IJK 的 IPTV 播放选项：音频增益 + 直播低延迟 + 自动重连 + 可切换的硬/软解。
      * 已剔除本 AAR 的 `libijkplayer.so` 未注册的选项（如 `rtsp_flags`/`prefer_tcp`：
      * 注册名缺失时 `av_opt_set_dict` 会静默忽略，属于无效设置）。
      */
     private fun applyOptions(p: IjkMediaPlayer) {
         // PLAYER(4)
-        p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", 1L)
-        p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", 1L)
-        p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-avc", 1L)
-        p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-hevc", 1L)
-        p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-mpeg2", 1L)
-        p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-mpeg4", 1L)
-        p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", 1L)
+        // mediacodec=0 时 IJK 全程走 ffmpeg 软解，用于排查硬解花屏/黑屏；
+        // 置 1 后若某路流硬解不可用，IJK 内部仍会自动回退软解，外部无法强制。
+        val hardwarePreferred = decoderMode == DecoderMode.AUTO
+        p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", if (hardwarePreferred) 1L else 0L)
+        if (hardwarePreferred) {
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", 1L)
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-avc", 1L)
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-hevc", 1L)
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-mpeg2", 1L)
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-mpeg4", 1L)
+            p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", 1L)
+        }
         p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", OPT_FRAMEDROP)
         p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "overlay-format", OPT_OVERLAY_FORMAT_RV32)
         p.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "packet-buffering", 0L)

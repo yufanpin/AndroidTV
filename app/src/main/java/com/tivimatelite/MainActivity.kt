@@ -20,6 +20,7 @@ import com.tivimatelite.switcher.ChannelSwitcher
 import com.tivimatelite.ui.ChannelOverlay
 import com.tivimatelite.web.AppLogStore
 import com.tivimatelite.web.AudioGainPrefs
+import com.tivimatelite.web.DecoderPrefs
 import com.tivimatelite.web.FileLogStore
 import com.tivimatelite.web.LocalAdminServerManager
 import com.tivimatelite.web.PlaylistStore
@@ -153,7 +154,7 @@ class MainActivity : AppCompatActivity() {
             savePlayback = { channelName, sourceIndex, url ->
                 PlaybackHistoryStore.saveLastPlayedChannel(this, channelName, sourceIndex, url)
             },
-            playUrl = { url, forceHls -> PlayerManager.play(this, url, forceHls) },
+            playUrl = { url -> PlayerManager.play(this, url) },
             logInfo = { message ->
                 AppLogStore.i(TAG, message)
                 FileLogStore.i(TAG, message)
@@ -212,6 +213,14 @@ class MainActivity : AppCompatActivity() {
                 AppLogStore.w(TAG, "Playback stall recovery: $reason, replaying current source")
                 FileLogStore.w(TAG, "Playback stall recovery: $reason, replaying current source")
                 channelSwitcher.playCurrentSource(resetAttempts = true)
+            },
+            getDecoderMode = { DecoderPrefs.load(this).key },
+            onDecoderModeChanged = { key ->
+                val mode = PlayerManager.DecoderMode.fromKey(key)
+                PlayerManager.setDecoderMode(mode)
+                AppLogStore.i(TAG, "Decoder mode -> ${mode.key}, replaying current source")
+                FileLogStore.i(TAG, "Decoder mode -> ${mode.key}, replaying current source")
+                channelSwitcher.playCurrentSource(resetAttempts = true)
             }
         )
         inputHandler = InputHandler(
@@ -229,14 +238,16 @@ class MainActivity : AppCompatActivity() {
         binding.playerSurface.holder.addCallback(surfaceCallback)
         attachPlayerSurface()
 
-        // 先于首次 prepare 应用持久化增益，保证开机首个频道就带正确滤镜
+        // 先于首次 prepare 应用持久化增益与解码模式，保证开机首个频道就用对配置
         PlayerManager.setAudioGain(AudioGainPrefs.loadGain(this))
+        PlayerManager.setDecoderMode(DecoderPrefs.load(this))
         lastPlaylistFingerprint = PlaylistStore.getConfigFingerprint(this)
         loadChannels()
         readyStallWatch.startPlaylistWatcher(lastPlaylistFingerprint.orEmpty())
         readyStallWatch.startNetworkSpeedMonitor()
         readyStallWatch.startHeartbeat()
         readyStallWatch.startAudioGainWatcher(AudioGainPrefs.loadGain(this))
+        readyStallWatch.startDecoderModeWatcher(DecoderPrefs.load(this).key)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

@@ -49,6 +49,15 @@ class PlayerManagerSourceTest {
     }
 
     @Test
+    fun source_exposes_switchable_decoder_mode() {
+        // 解码模式：两档枚举 + 唯一写入入口 + 软解时关闭 mediacodec
+        assertTrue(source.contains("enum class DecoderMode"))
+        assertTrue(source.contains("fun setDecoderMode"))
+        assertTrue(source.contains("decoderMode == DecoderMode.AUTO"))
+        assertTrue(source.contains("\"mediacodec\", if (hardwarePreferred) 1L else 0L"))
+    }
+
+    @Test
     fun source_exposes_clamped_adjustable_audio_gain() {
         // 后台可调：范围常量 + 钳位纯函数 + 唯一写入入口
         assertTrue(source.contains("AUDIO_GAIN_MIN"))

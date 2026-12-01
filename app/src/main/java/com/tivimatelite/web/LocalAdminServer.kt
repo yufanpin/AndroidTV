@@ -152,6 +152,12 @@ class LocalAdminServer(
                 respond(session, JSONObject().put("ok", true))
             }
 
+            "/decoder/mode" -> {
+                val mode = PlayerManager.DecoderMode.fromKey(param(session, "mode"))
+                DecoderPrefs.save(appContext, mode)
+                respond(session, JSONObject().put("ok", true).put("decoder", mode.key))
+            }
+
             else -> plain(Response.Status.NOT_FOUND, "Not found: ${session.uri}")
         }
     }
@@ -192,6 +198,7 @@ class LocalAdminServer(
             .put("gainMax", roundTo2(PlayerManager.AUDIO_GAIN_MAX))
             .put("gainDefault", roundTo2(PlayerManager.DEFAULT_AUDIO_GAIN))
             .put("autoStart", BootPrefs.isAutoStartEnabled(appContext))
+            .put("decoder", DecoderPrefs.load(appContext).key)
             .put("builtinChannelCount", builtinChannelCount)
             .put("port", listeningPort)
             .put("version", BuildConfig.VERSION_NAME)

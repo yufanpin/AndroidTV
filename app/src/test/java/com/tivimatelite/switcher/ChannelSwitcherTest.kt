@@ -6,7 +6,6 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -36,7 +35,7 @@ class ChannelSwitcherTest {
             showChannelOverlay = overlays::add,
             onReadyStallWarmup = {},
             savePlayback = { _, _, _ -> },
-            playUrl = { _, forceHls -> plays += currentChannelIndex to forceHls },
+            playUrl = { plays += currentChannelIndex },
             logInfo = { _ -> },
             logWarning = { _ -> },
             logError = { _ -> },
@@ -81,7 +80,7 @@ class ChannelSwitcherTest {
             showChannelOverlay = {},
             onReadyStallWarmup = {},
             savePlayback = { _, _, _ -> },
-            playUrl = { _, forceHls -> plays += currentSourceIndex to forceHls },
+            playUrl = { plays += currentSourceIndex },
             logInfo = { _ -> },
             logWarning = warnings::add,
             logError = { _ -> },
@@ -106,12 +105,11 @@ class ChannelSwitcherTest {
     }
 
     @Test
-    fun `force hls retry happens once per source and buffering failover respects player state`() = runTest {
+    fun `buffering failover advances to next source only while buffering and playing`() = runTest {
         var currentChannelIndex = 0
         var currentSourceIndex = 0
         var buffering = true
-        val warnings = mutableListOf<String>()
-        val plays = mutableListOf<Pair<Int, Boolean>>()
+        val plays = mutableListOf<Int>()
 
         val switcher = ChannelSwitcher(
             scope = this,
@@ -126,28 +124,24 @@ class ChannelSwitcherTest {
             showChannelOverlay = {},
             onReadyStallWarmup = {},
             savePlayback = { _, _, _ -> },
-            playUrl = { _, forceHls -> plays += currentSourceIndex to forceHls },
+            playUrl = { plays += currentSourceIndex },
             logInfo = { _ -> },
-            logWarning = warnings::add,
+            logWarning = { _ -> },
             logError = { _ -> },
             getNowMs = { 0L },
             isPlayerBufferingAndPlaying = { buffering }
         )
 
         switcher.playCurrentSource(resetAttempts = true)
-        assertTrue(switcher.tryForceHlsForCurrentSource(RuntimeException("UnrecognizedInputFormatException")))
-        assertFalse(switcher.tryForceHlsForCurrentSource(RuntimeException("UnrecognizedInputFormatException")))
-
         switcher.scheduleBufferingFailover()
         advanceTimeBy(35000)
         runCurrent()
-        assertEquals(listOf(0 to false, 0 to true, 1 to false), plays)
+        assertEquals(listOf(0, 1), plays)
 
         buffering = false
         switcher.scheduleBufferingFailover()
         advanceTimeBy(35000)
         runCurrent()
-        assertEquals(listOf(0 to false, 0 to true, 1 to false), plays)
-        assertTrue(warnings.any { it.contains("Retrying as HLS") })
+        assertEquals(listOf(0, 1), plays)
     }
 }

@@ -47,6 +47,14 @@ class AdminFeatureSourceTest {
     }
 
     @Test
+    fun localAdminServer_exposesDecoderModeSwitch() {
+        assertTrue(serverSource.contains("/decoder/mode"))
+        assertTrue(serverSource.contains("DecoderPrefs.load"))
+        assertTrue(indexHtml.contains("decoderSwitch"))
+        assertTrue(appJs.contains("/decoder/mode"))
+    }
+
+    @Test
     fun webAssets_containAdjustableAudioGainControl() {
         assertTrue(indexHtml.contains("type=\"range\""))
         assertTrue(indexHtml.contains("gainRange"))

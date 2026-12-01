@@ -66,7 +66,19 @@
         <p class="note" id="modeNote">自定义源拉取失败时会自动回退到内置源。</p>
       </section>
 
+
       <section class="card">
+        <header class="card__head">
+          <h2>解码模式</h2>
+          <p>硬解优先更省电；遇到花屏、黑屏或卡顿，可切到软解排查。</p>
+        </header>
+        <div class="segmented" id="decoderSwitch" role="radiogroup" aria-label="解码模式">
+          <button type="button" role="radio" data-decoder="auto" aria-checked="false">硬解优先</button>
+          <button type="button" role="radio" data-decoder="sw" aria-checked="false">仅软解</button>
+        </div>
+        <p class="note" id="decoderNote">切换后自动重播当前频道，约 1–2 秒生效。</p>
+      </section>
+      <section class="card card--wide">
         <header class="card__head">
           <h2>音频增益 <span class="count" id="gainValue">—</span></h2>
           <p>1.00 为原始音量；高于 1.00 先整体抬电平，再由限幅器封顶，不产生削波。</p>

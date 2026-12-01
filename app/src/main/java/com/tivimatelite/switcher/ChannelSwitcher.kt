@@ -19,7 +19,7 @@ class ChannelSwitcher(
     private val showChannelOverlay: (ChannelOverlayInfo) -> Unit,
     private val onReadyStallWarmup: () -> Unit,
     private val savePlayback: (channelName: String, sourceIndex: Int, url: String) -> Unit,
-    private val playUrl: (url: String, forceHls: Boolean) -> Unit,
+    private val playUrl: (url: String) -> Unit,
     private val logInfo: (String) -> Unit,
     private val logWarning: (String) -> Unit,
     private val logError: (String) -> Unit,
@@ -29,7 +29,6 @@ class ChannelSwitcher(
     private val getPlayableHosts: () -> Set<String> = { emptySet() }
 ) {
     private val attemptedSourceIndexes = HashSet<Int>(8)
-    private val hlsRetriedSourceIndexes = HashSet<Int>(8)
     private var pendingSwitchIndex: Int? = null
     private var singleSourceRetryCount = 0
     private var lastSingleSourceRetryAtMs = 0L
@@ -104,7 +103,6 @@ class ChannelSwitcher(
         // 手动切源视为一次全新尝试：清空自动故障转移的尝试记录；
         // resetAttempts=false 确保不会用“优先源”覆盖用户手动选择的线路
         attemptedSourceIndexes.clear()
-        hlsRetriedSourceIndexes.clear()
         singleSourceRetryCount = 0
         lastSingleSourceRetryAtMs = 0L
         singleSourceRetryJob?.cancel()
@@ -124,7 +122,7 @@ class ChannelSwitcher(
         playCurrentSource(resetAttempts = true)
     }
 
-    fun playCurrentSource(resetAttempts: Boolean, forceHls: Boolean = false) {
+    fun playCurrentSource(resetAttempts: Boolean) {
         val channelGroups = getChannelGroups()
         val currentChannelIndex = getCurrentChannelIndex()
         if (currentChannelIndex !in channelGroups.indices) return
@@ -134,8 +132,7 @@ class ChannelSwitcher(
         if (getCurrentSourceIndex() !in group.sources.indices) setCurrentSourceIndex(0)
         if (resetAttempts) {
             attemptedSourceIndexes.clear()
-            hlsRetriedSourceIndexes.clear()
-            singleSourceRetryCount = 0
+                singleSourceRetryCount = 0
             lastSingleSourceRetryAtMs = 0L
             singleSourceRetryJob?.cancel()
             // P0: 重置时重新排优先序
@@ -154,10 +151,9 @@ class ChannelSwitcher(
         val sourceIndex = getCurrentSourceIndex()
         val sourceUrl = group.sources[sourceIndex]
         try {
-            playUrl(sourceUrl, forceHls)
+            playUrl(sourceUrl)
             savePlayback(group.name, sourceIndex, sourceUrl)
-            val modeSuffix = if (forceHls) " (forced HLS)" else ""
-            logInfo("Playing ${group.name} source ${sourceIndex + 1}/${group.sources.size}$modeSuffix")
+            logInfo("Playing ${group.name} source ${sourceIndex + 1}/${group.sources.size}")
         } catch (_: Throwable) {
             logError("playCurrentSource failed")
             playNextSourceForCurrentChannel("play_call_failed")
@@ -237,8 +233,7 @@ class ChannelSwitcher(
             val groups = getChannelGroups()
             if (getCurrentChannelIndex() !in groups.indices) return@launch
             attemptedSourceIndexes.clear()
-            hlsRetriedSourceIndexes.clear()
-            setCurrentSourceIndex(0)
+                setCurrentSourceIndex(0)
             playCurrentSource(resetAttempts = false)
         }
     }
@@ -262,18 +257,6 @@ class ChannelSwitcher(
     fun cancelLoadTimeout() {
         loadTimeoutJob?.cancel()
         loadTimeoutJob = null
-    }
-
-    fun tryForceHlsForCurrentSource(error: Throwable): Boolean {
-        if (!isUnrecognizedInputFormat(error)) return false
-        val currentChannelIndex = getCurrentChannelIndex()
-        if (currentChannelIndex !in getChannelGroups().indices) return false
-        if (!hlsRetriedSourceIndexes.add(getCurrentSourceIndex())) return false
-
-        val group = getChannelGroups()[currentChannelIndex]
-        logWarning("Retrying as HLS for ${group.name} source ${getCurrentSourceIndex() + 1}/${group.sources.size}")
-        playCurrentSource(resetAttempts = false, forceHls = true)
-        return true
     }
 
     fun cancel() {
@@ -335,17 +318,6 @@ class ChannelSwitcher(
             logWarning("Load timeout (${CHANNEL_LOAD_TIMEOUT_MS}ms), trying next source")
             playNextSourceForCurrentChannel("load_timeout")
         }
-    }
-
-    private fun isUnrecognizedInputFormat(error: Throwable): Boolean {
-        var current: Throwable? = error
-        while (current != null) {
-            if (current.message?.contains("UnrecognizedInputFormatException") == true ||
-                current.javaClass.name.contains("UnrecognizedInputFormatException")
-            ) return true
-            current = current.cause
-        }
-        return false
     }
 
     companion object {

@@ -28,11 +28,16 @@ class ReadyStallWatch(
     private val onHeartbeat: (String) -> Unit,
     private val logWarning: (String) -> Unit,
     /** 期望播放但完全没有画面的兜底恢复（见 [setPlaybackExpected]） */
-    private val onPlaybackStalled: (String) -> Unit = {}
+    private val onPlaybackStalled: (String) -> Unit = {},
+    /** 读取当前解码模式（Web 后台落盘值） */
+    private val getDecoderMode: () -> String = { "auto" },
+    /** 解码模式变化后的回调：应用新模式并重播当前频道 */
+    private val onDecoderModeChanged: (String) -> Unit = {}
 ) {
     private var readyStallWatchJob: Job? = null
     private var playlistWatchJob: Job? = null
     private var audioGainWatchJob: Job? = null
+    private var decoderModeWatchJob: Job? = null
     private var netSpeedJob: Job? = null
     private var heartbeatJob: Job? = null
     private var readyStallIgnoreUntilMs = 0L
@@ -88,6 +93,7 @@ class ReadyStallWatch(
      */
     fun startAudioGainWatcher(initialGain: Float) {
         audioGainWatchJob?.cancel()
+        decoderModeWatchJob?.cancel()
         var lastGain = initialGain
         audioGainWatchJob = scope.launch {
             while (true) {
@@ -96,6 +102,24 @@ class ReadyStallWatch(
                 if (currentGain == lastGain) continue
                 lastGain = currentGain
                 onAudioGainChanged(currentGain)
+            }
+        }
+    }
+
+    /**
+     * 轮询 Web 后台的解码模式开关；值一变就回调，由调用方应用并重播当前频道
+     * （IJK 的 mediacodec 选项只在 prepare 时读取）。
+     */
+    fun startDecoderModeWatcher(initialMode: String) {
+        decoderModeWatchJob?.cancel()
+        var lastMode = initialMode
+        decoderModeWatchJob = scope.launch {
+            while (true) {
+                delay(PLAYLIST_WATCH_INTERVAL_MS)
+                val currentMode = getDecoderMode()
+                if (currentMode == lastMode) continue
+                lastMode = currentMode
+                onDecoderModeChanged(currentMode)
             }
         }
     }
@@ -274,6 +298,7 @@ class ReadyStallWatch(
     fun cancel() {
         playlistWatchJob?.cancel()
         audioGainWatchJob?.cancel()
+        decoderModeWatchJob?.cancel()
         netSpeedJob?.cancel()
         heartbeatJob?.cancel()
         cancelReadyStallWatch()
