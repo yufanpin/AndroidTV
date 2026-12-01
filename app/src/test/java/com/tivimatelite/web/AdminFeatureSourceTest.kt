@@ -2,26 +2,72 @@ package com.tivimatelite.web
 
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
+/**
+ * 后台功能回归测试。
+ *
+ * 历史做法是扫描 LocalAdminServer.kt 里内嵌的 HTML 字符串；重构后页面搬到了
+ * `src/main/assets/web/`，断言对象随之转到资源文件，但覆盖的功能点保持一致：
+ * 路由注册、开机自启开关、粘贴源入口、音频增益滑块、零外网依赖。
+ */
 class AdminFeatureSourceTest {
 
-    @Test
-    fun localAdminServer_containsBootToggleAndPasteContentRoutes() {
-        val source = java.io.File(
-            "src/main/java/com/tivimatelite/web/LocalAdminServer.kt"
-        ).readText()
+    private fun source(path: String): String = File(path).readText()
 
-        assertTrue(source.contains("/boot/toggle"))
-        assertTrue(source.contains("/source/add-content"))
-        assertTrue(source.contains("开机自动启动 App"))
-        assertTrue(source.contains("直接粘贴直播源内容"))
-        assertTrue(source.contains("可选方式"))
-        assertTrue(source.contains("<details"))
+    private val serverSource by lazy { source("src/main/java/com/tivimatelite/web/LocalAdminServer.kt") }
+    private val indexHtml by lazy { source("src/main/assets/web/index.html") }
+    private val appJs by lazy { source("src/main/assets/web/app.js") }
+    private val adminCss by lazy { source("src/main/assets/web/admin.css") }
+
+    @Test
+    fun localAdminServer_servesAssetPagesAndJsonState() {
+        assertTrue(serverSource.contains("web/index.html"))
+        assertTrue(serverSource.contains("web/logs.html"))
+        assertTrue(serverSource.contains("/api/state"))
+        assertTrue(serverSource.contains("web/admin.css"))
+    }
+
+    @Test
+    fun localAdminServer_keepsLegacyFormRoutesForCompatibility() {
+        assertTrue(serverSource.contains("/boot/toggle"))
+        assertTrue(serverSource.contains("/source/add-content"))
+        assertTrue(serverSource.contains("/audio/gain"))
+        assertTrue(serverSource.contains("/source/select"))
+        assertTrue(serverSource.contains("/source/delete"))
+    }
+
+    @Test
+    fun webAssets_containBootToggleAndPasteContentEntry() {
+        assertTrue(indexHtml.contains("bootToggle"))
+        assertTrue(indexHtml.contains("开机自动启动"))
+        assertTrue(indexHtml.contains("粘贴内容"))
+        assertTrue(appJs.contains("/source/add-content"))
+        assertTrue(appJs.contains("/boot/toggle"))
+    }
+
+    @Test
+    fun webAssets_containAdjustableAudioGainControl() {
+        assertTrue(indexHtml.contains("type=\"range\""))
+        assertTrue(indexHtml.contains("gainRange"))
+        assertTrue(indexHtml.contains("音频增益"))
+        assertTrue(appJs.contains("/audio/gain"))
+    }
+
+    @Test
+    fun webAssets_areLinkedAndStylingIsBundled() {
+        assertTrue(indexHtml.contains("/admin.css"))
+        assertTrue(indexHtml.contains("/app.js"))
+        assertTrue(adminCss.contains("--accent"))
+        // 零外网依赖：不得通过 src/href/url() 引用任何远程资源
+        assertTrue(!indexHtml.contains("src=\"http"))
+        assertTrue(!indexHtml.contains("href=\"http"))
+        assertTrue(!adminCss.contains("url(http"))
     }
 
     @Test
     fun playlistStore_containsPastedContentSupport() {
-        val source = java.io.File(
+        val source = File(
             "src/main/java/com/tivimatelite/web/PlaylistStore.kt"
         ).readText()
 
@@ -32,20 +78,8 @@ class AdminFeatureSourceTest {
     }
 
     @Test
-    fun localAdminServer_exposesAdjustableAudioGain() {
-        val source = java.io.File(
-            "src/main/java/com/tivimatelite/web/LocalAdminServer.kt"
-        ).readText()
-
-        assertTrue(source.contains("/audio/gain"))
-        assertTrue(source.contains("音频增益"))
-        assertTrue(source.contains("type=\"range\""))
-        assertTrue(source.contains("name=\"gain\""))
-    }
-
-    @Test
     fun audioGainPrefs_persistsClampedGainViaPlayerManager() {
-        val source = java.io.File(
+        val source = File(
             "src/main/java/com/tivimatelite/web/AudioGainPrefs.kt"
         ).readText()
 
@@ -58,7 +92,7 @@ class AdminFeatureSourceTest {
 
     @Test
     fun manifest_containsBootReceiverPermissionAndRegistration() {
-        val source = java.io.File(
+        val source = File(
             "src/main/AndroidManifest.xml"
         ).readText()
 

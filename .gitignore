@@ -13,3 +13,6 @@ artifact_download/
 
 # Local agent/opencode working artifacts
 .omo/
+
+# Scratch / debug workspace (never commit)
+temp/

@@ -37,10 +37,11 @@ object PlaylistStore {
         return getPrefs(context).getString(KEY_MODE, MODE_BUILTIN) == MODE_CUSTOM
     }
 
-    fun addCustomSource(context: Context, name: String, url: String) {
+    /** 新增 URL 型自定义源；地址为空返回 null，供后台向用户回传失败原因。 */
+    fun addCustomSource(context: Context, name: String, url: String): CustomSource? {
         val trimmedName = name.trim().ifEmpty { "自定义源" }
         val trimmedUrl = url.trim()
-        if (trimmedUrl.isEmpty()) return
+        if (trimmedUrl.isEmpty()) return null
 
         val sources = getCustomSources(context).toMutableList()
         val source = CustomSource(
@@ -54,12 +55,14 @@ object PlaylistStore {
         val selected = getSelectedSourceId(context)
         if (selected == null) setSelectedSourceId(context, source.id)
         AppLogStore.i("PlaylistStore", "新增自定义源: ${source.name}")
+        return source
     }
 
-    fun addCustomSourceWithContent(context: Context, name: String, content: String) {
+    /** 新增粘贴内容型自定义源；内容为空返回 null。 */
+    fun addCustomSourceWithContent(context: Context, name: String, content: String): CustomSource? {
         val trimmedName = name.trim().ifEmpty { "粘贴源" }
         val trimmedContent = content.trim()
-        if (trimmedContent.isEmpty()) return
+        if (trimmedContent.isEmpty()) return null
 
         val sources = getCustomSources(context).toMutableList()
         val source = CustomSource(
@@ -75,6 +78,7 @@ object PlaylistStore {
         val selected = getSelectedSourceId(context)
         if (selected == null) setSelectedSourceId(context, source.id)
         AppLogStore.i("PlaylistStore", "新增粘贴源: ${source.name}")
+        return source
     }
 
     fun deleteCustomSource(context: Context, id: String) {

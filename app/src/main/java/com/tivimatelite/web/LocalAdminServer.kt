@@ -1,98 +1,232 @@
 package com.tivimatelite.web
 
 import android.content.Context
+import com.tivimatelite.BuildConfig
+import com.tivimatelite.player.PlayerManager
 import fi.iki.elonen.NanoHTTPD
-import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 
+/**
+ * 本地管理后台：NanoHTTPD 上的极简 HTTP 服务。
+ *
+ * 架构约定（重构后）：
+ * - 页面与样式脚本放在 `assets/web/`，本类只负责路由与数据，不再内嵌大段 HTML 字符串。
+ * - 所有写操作同时支持两种响应：表单提交回 302 跳转（兼容旧链接 / curl），
+ *   带 `Accept: application/json` 的 fetch 请求回 JSON，前端据此做无刷新交互。
+ * - 读接口 `GET /api/state` 返回后台所需的全部状态快照，前端拉一次即可渲染整页。
+ *
+ * 注意：状态快照**刻意不调用** [PlaylistStore.loadEffectivePlaylist]，因为该方法对远程
+ * 自定义源会发起网络请求，轮询场景下会造成秒级阻塞。这里只按配置推导生效源标签，代价为零。
+ */
 class LocalAdminServer(
     context: Context,
     port: Int
 ) : NanoHTTPD("0.0.0.0", port) {
     private val appContext = context.applicationContext
 
+    /** 静态资源白名单：uri -> (asset 相对路径, MIME)。只暴露明确列出的文件，杜绝路径穿越。 */
+    private val staticAssets: Map<String, Pair<String, String>> = mapOf(
+        "/admin.css" to ("web/admin.css" to "text/css; charset=utf-8"),
+        "/app.js" to ("web/app.js" to "application/javascript; charset=utf-8"),
+        "/logs.js" to ("web/logs.js" to "application/javascript; charset=utf-8")
+    )
+
+    /** 内置源频道数：assets 只读一次，进程内缓存，避免每次请求都读盘。 */
+    private val builtinChannelCount: Int by lazy {
+        runCatching {
+            appContext.assets.open("channels.m3u").bufferedReader().useLines { lines ->
+                lines.count { it.startsWith("#EXTINF", ignoreCase = true) }
+            }
+        }.getOrDefault(0)
+    }
+
     override fun serve(session: IHTTPSession): Response {
-        return when (session.method) {
-            Method.GET -> handleGet(session)
-            Method.POST -> handlePost(session)
-            else -> newFixedLengthResponse(Response.Status.METHOD_NOT_ALLOWED, MIME_PLAINTEXT, "Method not allowed")
+        return runCatching {
+            when (session.method) {
+                Method.GET -> handleGet(session)
+                Method.POST -> handlePost(session)
+                else -> plain(Response.Status.METHOD_NOT_ALLOWED, "Method not allowed")
+            }
+        }.getOrElse { throwable ->
+            AppLogStore.e("AdminServer", "request failed: ${session.method} ${session.uri}", throwable)
+            plain(Response.Status.INTERNAL_ERROR, "Internal error: ${throwable.message}")
         }
     }
+
+    // ---------------------------------------------------------------- GET
 
     private fun handleGet(session: IHTTPSession): Response {
-        return when (session.uri) {
-            "/" -> htmlResponse(buildHomePage())
-            "/logs" -> htmlResponse(buildLogsPage())
-            "/logs/raw" -> newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, AppLogStore.dump())
-            "/channels.m3u", "/playlist" -> {
-                val effective = PlaylistStore.loadEffectivePlaylist(appContext)
-                val response = newFixedLengthResponse(Response.Status.OK, "application/x-mpegURL", effective.content)
-                response.addHeader("X-Playlist-Mode", effective.mode)
-                response.addHeader("X-Playlist-Active", effective.activeSourceLabel)
-                response
-            }
-            else -> newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
+        val uri = session.uri ?: "/"
+
+        staticAssets[uri]?.let { (path, mime) -> return staticAsset(path, mime) }
+
+        return when (uri) {
+            "/", "/index.html" -> page("web/index.html")
+            "/logs", "/logs.html" -> page("web/logs.html")
+            "/api/state" -> api(buildState())
+            "/logs/raw" -> plain(Response.Status.OK, AppLogStore.dump())
+            "/channels.m3u", "/playlist" -> playlistResponse()
+            "/favicon.ico" -> newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, "")
+            else -> plain(Response.Status.NOT_FOUND, "Not found: $uri")
         }
     }
 
+    private fun playlistResponse(): Response {
+        val effective = PlaylistStore.loadEffectivePlaylist(appContext)
+        val response = newFixedLengthResponse(Response.Status.OK, "application/x-mpegURL", effective.content)
+        response.addHeader("X-Playlist-Mode", effective.mode)
+        response.addHeader("X-Playlist-Active", effective.activeSourceLabel)
+        return response
+    }
+
+    // --------------------------------------------------------------- POST
+
     private fun handlePost(session: IHTTPSession): Response {
-        runCatching {
-            session.parseBody(HashMap())
-        }.onFailure {
-            AppLogStore.w("AdminServer", "POST parseBody failed", it)
-        }
+        runCatching { session.parseBody(HashMap()) }
+            .onFailure { AppLogStore.w("AdminServer", "POST parseBody failed", it) }
 
         return when (session.uri) {
             "/boot/toggle" -> {
-                val enabled = session.parameters["enabled"]?.firstOrNull() == "1"
-                BootPrefs.setAutoStartEnabled(appContext, enabled)
-                redirect("/")
+                BootPrefs.setAutoStartEnabled(appContext, param(session, "enabled") == "1")
+                respond(session, JSONObject().put("ok", true))
             }
+
             "/mode" -> {
-                val mode = session.parameters["mode"]?.firstOrNull().orEmpty()
+                val mode = param(session, "mode")
                 if (mode == "custom") PlaylistStore.setModeCustom(appContext) else PlaylistStore.setModeBuiltin(appContext)
-                redirect("/")
+                respond(session, JSONObject().put("ok", true))
             }
+
             "/source/add" -> {
-                val name = session.parameters["name"]?.firstOrNull().orEmpty()
-                val url = session.parameters["url"]?.firstOrNull().orEmpty()
-                PlaylistStore.addCustomSource(appContext, name, url)
-                redirect("/")
+                val created = PlaylistStore.addCustomSource(appContext, param(session, "name"), param(session, "url"))
+                if (created == null) {
+                    reject(session, "直播源地址不能为空")
+                } else {
+                    respond(session, JSONObject().put("ok", true).put("id", created.id))
+                }
             }
+
             "/source/add-content" -> {
-                val name = session.parameters["name"]?.firstOrNull().orEmpty()
-                val content = session.parameters["content"]?.firstOrNull().orEmpty()
-                PlaylistStore.addCustomSourceWithContent(appContext, name, content)
-                redirect("/")
+                val created = PlaylistStore.addCustomSourceWithContent(appContext, param(session, "name"), param(session, "content"))
+                if (created == null) {
+                    reject(session, "直播源内容不能为空")
+                } else {
+                    respond(session, JSONObject().put("ok", true).put("id", created.id))
+                }
             }
+
             "/source/select" -> {
-                val id = session.parameters["id"]?.firstOrNull().orEmpty()
+                val id = param(session, "id")
                 PlaylistStore.selectCustomSource(appContext, id)
                 PlaylistStore.setModeCustom(appContext)
-                redirect("/")
+                respond(session, JSONObject().put("ok", true))
             }
+
             "/source/delete" -> {
-                val id = session.parameters["id"]?.firstOrNull().orEmpty()
-                PlaylistStore.deleteCustomSource(appContext, id)
-                redirect("/")
+                PlaylistStore.deleteCustomSource(appContext, param(session, "id"))
+                respond(session, JSONObject().put("ok", true))
             }
+
             "/audio/gain" -> {
-                val raw = session.parameters["gain"]?.firstOrNull()
-                val parsed = raw?.toFloatOrNull()
-                if (parsed != null) {
+                val raw = param(session, "gain")
+                val parsed = raw.toFloatOrNull()
+                if (parsed == null) {
                     // 只落盘：生效链路由 ReadyStallWatch 观察到变化后触发重播
-                    AudioGainPrefs.saveGain(appContext, parsed)
-                } else {
                     AppLogStore.w("AdminServer", "audio/gain ignored: raw=$raw")
+                    reject(session, "增益值无效")
+                } else {
+                    AudioGainPrefs.saveGain(appContext, parsed)
+                    respond(session, JSONObject().put("ok", true).put("gain", AudioGainPrefs.loadGain(appContext).toDouble()))
                 }
-                redirect("/")
             }
+
             "/logs/clear" -> {
                 AppLogStore.clear()
                 AppLogStore.i("AdminServer", "日志已清空")
-                redirect("/logs")
+                respond(session, JSONObject().put("ok", true))
             }
-            else -> newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
+
+            else -> plain(Response.Status.NOT_FOUND, "Not found: ${session.uri}")
         }
+    }
+
+    // --------------------------------------------------------- 状态快照
+
+    private fun buildState(): JSONObject {
+        val sources = PlaylistStore.getCustomSources(appContext)
+        val selectedId = PlaylistStore.getSelectedSourceId(appContext)
+        val customMode = PlaylistStore.isCustomMode(appContext)
+        val selected = sources.firstOrNull { it.id == selectedId }
+        val customActive = customMode && selected != null
+
+        val sourceArray = JSONArray()
+        for (source in sources) {
+            sourceArray.put(
+                JSONObject()
+                    .put("id", source.id)
+                    .put("name", source.name)
+                    .put("url", source.url)
+                    .put("pasted", source.usesPastedContent)
+                    .put("selected", source.id == selectedId)
+            )
+        }
+
+        val active = JSONObject()
+            .put("mode", if (customActive) "custom" else "builtin")
+            .put("label", if (customActive) "自定义: ${selected?.name}" else "内置源")
+            .put("fallbackToBuiltin", customMode && selected == null)
+
+        return JSONObject()
+            .put("mode", if (customMode) "custom" else "builtin")
+            .put("active", active)
+            .put("selectedId", selectedId ?: "")
+            .put("sources", sourceArray)
+            .put("gain", AudioGainPrefs.loadGain(appContext).toDouble())
+            .put("gainMin", PlayerManager.AUDIO_GAIN_MIN.toDouble())
+            .put("gainMax", PlayerManager.AUDIO_GAIN_MAX.toDouble())
+            .put("gainDefault", PlayerManager.DEFAULT_AUDIO_GAIN.toDouble())
+            .put("autoStart", BootPrefs.isAutoStartEnabled(appContext))
+            .put("builtinChannelCount", builtinChannelCount)
+            .put("port", listeningPort)
+            .put("version", BuildConfig.VERSION_NAME)
+            .put("playlistPath", "/channels.m3u")
+    }
+
+    // ------------------------------------------------------------- 工具
+
+    private fun param(session: IHTTPSession, name: String): String {
+        return session.parameters[name]?.firstOrNull()?.trim().orEmpty()
+    }
+
+    /** fetch 请求（声明要 JSON）走 JSON 响应；普通表单提交仍保持 302 跳转。 */
+    private fun wantsJson(session: IHTTPSession): Boolean {
+        val accept = session.headers["accept"].orEmpty()
+        if (accept.contains("application/json")) return true
+        return session.headers["x-requested-with"].equals("fetch", ignoreCase = true)
+    }
+
+    private fun respond(
+        session: IHTTPSession,
+        payload: JSONObject,
+        status: Response.Status = Response.Status.OK
+    ): Response {
+        if (!wantsJson(session)) {
+            return redirect(if (session.uri == "/logs/clear") "/logs" else "/")
+        }
+        val response = newFixedLengthResponse(status, "application/json; charset=utf-8", payload.toString())
+        response.addHeader("Cache-Control", "no-store")
+        return response
+    }
+
+    private fun reject(session: IHTTPSession, message: String): Response {
+        return respond(session, JSONObject().put("ok", false).put("error", message), Response.Status.BAD_REQUEST)
+    }
+
+    private fun api(payload: JSONObject): Response {
+        val response = newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", payload.toString())
+        response.addHeader("Cache-Control", "no-store")
+        return response
     }
 
     private fun redirect(path: String): Response {
@@ -101,163 +235,35 @@ class LocalAdminServer(
         return response
     }
 
-    private fun htmlResponse(html: String): Response {
-        return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
+    private fun page(assetPath: String): Response {
+        val html = readAsset(assetPath) ?: return plain(Response.Status.NOT_FOUND, "Missing asset: $assetPath")
+        val response = newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
+        response.addHeader("Cache-Control", "no-store")
+        response.addHeader("X-Content-Type-Options", "nosniff")
+        response.addHeader(
+            "Content-Security-Policy",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'"
+        )
+        return response
     }
 
-    private fun buildHomePage(): String {
-        val autoStartEnabled = BootPrefs.isAutoStartEnabled(appContext)
-        val isCustom = PlaylistStore.isCustomMode(appContext)
-        val selectedId = PlaylistStore.getSelectedSourceId(appContext)
-        val sources = PlaylistStore.getCustomSources(appContext)
-        val effective = PlaylistStore.loadEffectivePlaylist(appContext)
-        val gainText = String.format(Locale.US, "%.2f", AudioGainPrefs.loadGain(appContext))
-
-        val rows = buildString {
-            for (source in sources) {
-                val checked = if (source.id == selectedId) "checked" else ""
-                append("<tr>")
-                append("<td><form action=\"/source/select\" method=\"post\"><input type=\"hidden\" name=\"id\" value=\"${escapeHtml(source.id)}\"/><input type=\"radio\" $checked onclick=\"this.form.submit()\"/></form></td>")
-                append("<td>${escapeHtml(source.name)}</td>")
-                append("<td>${escapeHtml(source.url)}</td>")
-                append("<td><form action=\"/source/delete\" method=\"post\"><input type=\"hidden\" name=\"id\" value=\"${escapeHtml(source.id)}\"/><button type=\"submit\">删除</button></form></td>")
-                append("</tr>")
-            }
-        }
-
-        return """
-            <!doctype html>
-            <html>
-              <head>
-                <meta charset="utf-8" />
-                <title>TiviMateLite 后台</title>
-                <style>
-                  body { font-family: sans-serif; background: #111; color: #fff; margin: 24px; }
-                  input, textarea, button { padding: 8px; box-sizing: border-box; }
-                  textarea { resize: vertical; }
-                  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-                  th, td { border: 1px solid #333; padding: 8px; vertical-align: top; }
-                  th { background: #1a1a1a; }
-                  a { color: #8ecbff; }
-                  .box { border: 1px solid #333; padding: 12px; margin-top: 12px; }
-                  details.box summary { cursor: pointer; font-weight: bold; }
-                  .hint { color: #B3FFFFFF; font-size: 13px; margin: 0 0 10px 0; }
-                </style>
-              </head>
-              <body>
-                <h2>TiviMateLite 本地后台</h2>
-                <p><b>当前生效源：</b>${escapeHtml(effective.activeSourceLabel)}</p>
-
-                <details class="box" open>
-                  <summary>源模式</summary>
-                  <form action="/mode" method="post" style="margin-top:12px;">
-                    <label><input type="radio" name="mode" value="builtin" ${if (!isCustom) "checked" else ""}/> 使用内置源</label><br/>
-                    <label><input type="radio" name="mode" value="custom" ${if (isCustom) "checked" else ""}/> 使用自定义源</label><br/><br/>
-                    <button type="submit">保存模式</button>
-                  </form>
-                </details>
-
-                <details class="box" open>
-                  <summary>添加自定义源（URL 方式）</summary>
-                  <div style="margin-top:12px;">
-                    <p class="hint">直接填写一个远程 M3U 地址。</p>
-                    <form action="/source/add" method="post">
-                      <input type="text" name="name" placeholder="源名称" style="width:220px"/>
-                      <input type="text" name="url" placeholder="http://.../channels.m3u" style="width:420px"/>
-                      <button type="submit">添加</button>
-                    </form>
-                  </div>
-                </details>
-
-                <details class="box">
-                  <summary>直接粘贴直播源内容（可选方式）</summary>
-                  <div style="margin-top:12px;">
-                    <p class="hint">这是可选方式。你也可以继续只用上面的 URL 添加方式。</p>
-                    <form action="/source/add-content" method="post">
-                      <input type="text" name="name" placeholder="源名称" style="width:220px"/><br/><br/>
-                      <textarea name="content" rows="10" style="width:100%;font-family:monospace;" placeholder="#EXTM3U ..."></textarea><br/><br/>
-                      <button type="submit">添加粘贴源</button>
-                    </form>
-                  </div>
-                </details>
-
-                <details class="box" open>
-                  <summary>自定义源列表（${sources.size} 个）</summary>
-                  <div style="margin-top:12px;">
-                    <table>
-                      <thead><tr><th>启用</th><th>名称</th><th>地址</th><th>操作</th></tr></thead>
-                      <tbody>
-                        $rows
-                      </tbody>
-                    </table>
-                  </div>
-                </details>
-
-                <details class="box" open>
-                  <summary>音频增益（当前 $gainText 倍）</summary>
-                  <form action="/audio/gain" method="post" style="margin-top:12px;">
-                    <p class="hint">1.00 = 原始音量（直通，不挂滤镜）。大于 1.00 才抬增益：volume 先整体抬电平，再由 alimiter 把峰值砖墙限幅在 0.95，因此不会削波失真。范围 1.00–3.00。</p>
-                    <input type="range" name="gain" min="1.0" max="3.0" step="0.1" value="$gainText" style="width:60%;vertical-align:middle;" oninput="document.getElementById('gainOut').textContent=Number(this.value).toFixed(2)" />
-                    <output id="gainOut" style="margin-left:8px;">$gainText</output>
-                    <button type="submit">保存增益</button>
-                    <p class="hint">IJK 选项在 prepare 时生效：播放中保存会自动重播当前频道立即听效；未在播放时于下次播放生效。</p>
-                  </form>
-                </details>
-
-                <details class="box">
-                  <summary>系统（${if (autoStartEnabled) "已开启" else "已关闭"}）</summary>
-                  <form action="/boot/toggle" method="post" style="margin-top:12px;">
-                    <label>
-                      <input type="checkbox" name="enabled" value="1" ${if (autoStartEnabled) "checked" else ""} onchange="this.form.submit()"/>
-                      开机自动启动 App
-                    </label>
-                  </form>
-                </details>
-
-                <p><a href="/logs">查看应用日志</a></p>
-              </body>
-            </html>
-        """.trimIndent()
+    private fun staticAsset(assetPath: String, mime: String): Response {
+        val body = readAsset(assetPath) ?: return plain(Response.Status.NOT_FOUND, "Missing asset: $assetPath")
+        val response = newFixedLengthResponse(Response.Status.OK, mime, body)
+        response.addHeader("Cache-Control", "no-cache")
+        response.addHeader("X-Content-Type-Options", "nosniff")
+        return response
     }
 
-    private fun buildLogsPage(): String {
-        val logs = escapeHtml(AppLogStore.dump())
-        return """
-            <!doctype html>
-            <html>
-              <head>
-                <meta charset="utf-8" />
-                <title>TiviMateLite 日志</title>
-                <style>
-                  body { font-family: monospace; background: #111; color: #fff; margin: 24px; }
-                  pre { background: #000; border: 1px solid #333; padding: 12px; white-space: pre-wrap; }
-                  button { padding: 8px 12px; margin-right: 8px; }
-                  a { color: #8ecbff; }
-                </style>
-              </head>
-              <body>
-                <h2>应用日志</h2>
-                <p><a href="/">返回后台</a></p>
-                <form action="/logs/clear" method="post">
-                  <button type="submit">清空日志</button>
-                </form>
-                <pre id="logBox">$logs</pre>
-                <script>
-                  setInterval(async () => {
-                    const r = await fetch('/logs/raw', { cache: 'no-store' });
-                    document.getElementById('logBox').textContent = await r.text();
-                  }, 2000);
-                </script>
-              </body>
-            </html>
-        """.trimIndent()
+    private fun plain(status: Response.Status, body: String): Response {
+        val response = newFixedLengthResponse(status, "text/plain; charset=utf-8", body)
+        response.addHeader("Cache-Control", "no-store")
+        return response
     }
 
-    private fun escapeHtml(value: String): String {
-        return value
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
+    private fun readAsset(path: String): String? {
+        return runCatching {
+            appContext.assets.open(path).bufferedReader().use { it.readText() }
+        }.getOrNull()
     }
 }

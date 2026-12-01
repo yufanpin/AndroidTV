@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="referrer" content="no-referrer">
+  <title>TiviMateLite 运行日志</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/admin.css">
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand__mark" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="2" y="5" width="20" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <path d="M8 21h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        <path d="M10.5 9.5l4 2.5-4 2.5z" fill="currentColor"/>
+      </svg>
+      <div class="brand__text">
+        <strong>运行日志</strong>
+        <span>TiviMateLite 本地控制台</span>
+      </div>
+    </div>
+    <div class="topbar__actions">
+      <span class="status" id="statusPill" data-state="pending">
+        <i class="status__dot"></i><span id="statusText">刷新中</span>
+      </span>
+      <a class="btn btn--quiet" href="/">← 返回控制台</a>
+    </div>
+  </header>
+
+  <main class="main">
+    <section class="card">
+      <header class="card__head card__head--row">
+        <div>
+          <h2>应用日志 <span class="count" id="lineCount">0</span></h2>
+          <p>内存环形缓冲，最多保留 500 行，每 2 秒自动拉取一次。</p>
+        </div>
+        <div class="logactions">
+          <button class="btn btn--quiet" id="copyLogs" type="button">复制</button>
+          <button class="btn btn--danger" id="clearLogs" type="button">清空</button>
+        </div>
+      </header>
+
+      <div class="logbar">
+        <div class="chipset" id="levelFilter" role="group" aria-label="日志级别">
+          <button class="chip chip--filter is-active" type="button" data-level="ALL">全部</button>
+          <button class="chip chip--filter" type="button" data-level="I">INFO</button>
+          <button class="chip chip--filter" type="button" data-level="W">WARN</button>
+          <button class="chip chip--filter" type="button" data-level="E">ERROR</button>
+        </div>
+        <input class="input" id="searchBox" type="search" placeholder="过滤关键词，例如 PlayerManager" autocomplete="off">
+        <label class="miniswitch">
+          <input type="checkbox" id="followToggle" checked>
+          <span>自动滚动</span>
+        </label>
+      </div>
+
+      <div class="logview" id="logView" role="log" aria-live="polite" tabindex="0"></div>
+      <div class="empty" id="logEmpty" hidden>
+        <strong>暂无日志</strong>
+        <span>应用产生日志后会自动出现在这里。</span>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="/logs.js"></script>
+</body>
+</html>
