@@ -424,9 +424,12 @@ class MainActivity : AppCompatActivity() {
      * 回到前台时恢复播放。
      *
      * 之前的实现只在 onStop 里 pause()，onStart 只重绑 surface，于是一次短暂的后台切换
-     * 就会让画面永久停在黑屏（解码器还在空转刷异常）。这里在 surface 就绪后重放当前源：
-     * 直播流暂停超过十来秒后缓冲分片已失效，用 start() 续播多半会卡在旧位置，
-     * 重新 prepare 反而更可靠，代价是 1–2 秒起播缓冲。
+     * 就会让画面永久停在黑屏（解码器还在空转刷异常）。
+     *
+     * 这里不仅重放当前源，还要先把播放器释放掉重建。实测 HEVC 4K 频道在 surface 重新绑定后
+     * 只 reset+prepare 会得到"READY 但不出帧、解码器每秒抛 dequeueOutputBuffer 异常"的半死状态，
+     * 而 isPlaying 仍为 true，看门狗也看不出来；换一个全新的 MediaCodec 实例才干净。
+     * 代价是起播多花 1–2 秒。
      */
     private fun resumePlaybackIfPaused() {
         if (!pausedByLifecycle) return
@@ -440,6 +443,7 @@ class MainActivity : AppCompatActivity() {
         val name = channelGroups[currentChannelIndex].name
         FileLogStore.i(TAG, "resume playback after background: $name")
         AppLogStore.i(TAG, "resume playback after background: $name")
+        PlayerManager.release()
         readyStallWatch.setPlaybackExpected(true)
         channelSwitcher.switchChannelImmediately(currentChannelIndex)
     }
