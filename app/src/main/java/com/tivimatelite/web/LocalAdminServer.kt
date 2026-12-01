@@ -32,11 +32,16 @@ class LocalAdminServer(
         "/logs.js" to ("web/logs.js" to "application/javascript; charset=utf-8")
     )
 
-    /** 内置源频道数：assets 只读一次，进程内缓存，避免每次请求都读盘。 */
+    /**
+     * 内置源频道数：assets 只读一次，进程内缓存，避免每次请求都读盘。
+     *
+     * 计数口径是「非空且不以 # 开头的行」——内置清单实际是 `频道名,播放地址` 的简明格式，
+     * 没有 #EXTINF；而标准扩展 M3U 里非 # 行恰好就是每个频道的地址行，两种格式都成立。
+     */
     private val builtinChannelCount: Int by lazy {
         runCatching {
             appContext.assets.open("channels.m3u").bufferedReader().useLines { lines ->
-                lines.count { it.startsWith("#EXTINF", ignoreCase = true) }
+                lines.count { line -> line.isNotBlank() && !line.trimStart().startsWith("#") }
             }
         }.getOrDefault(0)
     }
@@ -137,7 +142,7 @@ class LocalAdminServer(
                     reject(session, "增益值无效")
                 } else {
                     AudioGainPrefs.saveGain(appContext, parsed)
-                    respond(session, JSONObject().put("ok", true).put("gain", AudioGainPrefs.loadGain(appContext).toDouble()))
+                    respond(session, JSONObject().put("ok", true).put("gain", roundTo2(AudioGainPrefs.loadGain(appContext))))
                 }
             }
 
@@ -182,10 +187,10 @@ class LocalAdminServer(
             .put("active", active)
             .put("selectedId", selectedId ?: "")
             .put("sources", sourceArray)
-            .put("gain", AudioGainPrefs.loadGain(appContext).toDouble())
-            .put("gainMin", PlayerManager.AUDIO_GAIN_MIN.toDouble())
-            .put("gainMax", PlayerManager.AUDIO_GAIN_MAX.toDouble())
-            .put("gainDefault", PlayerManager.DEFAULT_AUDIO_GAIN.toDouble())
+            .put("gain", roundTo2(AudioGainPrefs.loadGain(appContext)))
+            .put("gainMin", roundTo2(PlayerManager.AUDIO_GAIN_MIN))
+            .put("gainMax", roundTo2(PlayerManager.AUDIO_GAIN_MAX))
+            .put("gainDefault", roundTo2(PlayerManager.DEFAULT_AUDIO_GAIN))
             .put("autoStart", BootPrefs.isAutoStartEnabled(appContext))
             .put("builtinChannelCount", builtinChannelCount)
             .put("port", listeningPort)
@@ -197,6 +202,11 @@ class LocalAdminServer(
 
     private fun param(session: IHTTPSession, name: String): String {
         return session.parameters[name]?.firstOrNull()?.trim().orEmpty()
+    }
+
+    /** Float 转 JSON 会带出 1.600000023841858 这类二进制尾差，统一收敛到两位小数。 */
+    private fun roundTo2(value: Float): Double {
+        return Math.round(value * 100.0) / 100.0
     }
 
     /** fetch 请求（声明要 JSON）走 JSON 响应；普通表单提交仍保持 302 跳转。 */
