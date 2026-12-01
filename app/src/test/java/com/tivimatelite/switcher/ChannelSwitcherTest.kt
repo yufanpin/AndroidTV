@@ -16,7 +16,7 @@ class ChannelSwitcherTest {
         var currentChannelIndex = 1
         var currentSourceIndex = 0
         val overlays = mutableListOf<ChannelOverlayInfo>()
-        val plays = mutableListOf<Pair<Int, Boolean>>()
+        val plays = mutableListOf<Int>()
 
         val switcher = ChannelSwitcher(
             scope = this,
@@ -47,13 +47,13 @@ class ChannelSwitcherTest {
         advanceTimeBy(299)
         runCurrent()
         assertEquals(1, currentChannelIndex)
-        assertEquals(emptyList<Pair<Int, Boolean>>(), plays)
+        assertEquals(emptyList<Int>(), plays)
 
         advanceTimeBy(1)
         runCurrent()
         assertEquals(2, currentChannelIndex)
         assertEquals(listOf("3", "3"), overlays.map { it.badge })
-        assertEquals(listOf(2 to false), plays)
+        assertEquals(listOf(2), plays)
     }
 
     @Test
@@ -61,7 +61,7 @@ class ChannelSwitcherTest {
         var currentChannelIndex = 0
         var currentSourceIndex = 0
         val warnings = mutableListOf<String>()
-        val plays = mutableListOf<Pair<Int, Boolean>>()
+        val plays = mutableListOf<Int>()
         var nowMs = 1000L
 
         val switcher = ChannelSwitcher(
@@ -91,7 +91,7 @@ class ChannelSwitcherTest {
         switcher.playCurrentSource(resetAttempts = true)
         switcher.playNextSourceForCurrentChannel("player_error")
         assertEquals(1, currentSourceIndex)
-        assertEquals(listOf(0 to false, 1 to false), plays)
+        assertEquals(listOf(0, 1), plays)
 
         currentChannelIndex = 1
         currentSourceIndex = 0
@@ -101,7 +101,7 @@ class ChannelSwitcherTest {
         advanceTimeBy(5000)
         runCurrent()
         assertTrue(warnings.any { it.contains("Single-source retry") })
-        assertEquals(listOf(0 to false, 1 to false, 0 to false, 0 to false), plays)
+        assertEquals(listOf(0, 1, 0, 0), plays)
     }
 
     @Test
