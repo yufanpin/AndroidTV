@@ -56,6 +56,8 @@ class MainActivity : AppCompatActivity() {
         override fun surfaceCreated(holder: SurfaceHolder) {
             PlayerManager.getPlayer(this@MainActivity)
             PlayerManager.setSurface(holder.surface)
+            // surface 重建（切后台回来、Activity 重建）后同样需要把播放接上
+            resumePlaybackIfPaused()
         }
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {}
         override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -407,13 +409,14 @@ class MainActivity : AppCompatActivity() {
         // to bypass the Amlogic phantom-surface bug where holder.getSurface() returns stale surface
         binding.playerSurface.post {
             PlayerManager.getPlayer(this@MainActivity)
+            binding.playerSurface.requestFocus()
             val surface = binding.playerSurface.holder.surface
             if (surface?.isValid == true) {
                 PlayerManager.setSurface(surface)
+                // surface 就绪之后再决定是否恢复播放，否则会 bind 到失效的 surface 上
+                resumePlaybackIfPaused()
             }
-            binding.playerSurface.requestFocus()
-            // surface 就绪之后再决定是否恢复播放，否则会 bind 到失效的 surface 上
-            resumePlaybackIfPaused()
+            // surface 还没就绪时不在这里恢复：等 surfaceCreated 回调再接上，避免无画面地"假装在播"
         }
     }
 
