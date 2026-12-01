@@ -16,7 +16,6 @@ class ChannelLoaderTest {
         val loader = ChannelLoader(
             loadRemoteChannels = {
                 RemotePlaylistRepository.RemotePlaylistResult(
-                    sourceUrl = "http://remote",
                     activeSourceLabel = "remote backend",
                     channels = listOf(
                         Channel("CCTV 1", null, null, "url-1a"),
