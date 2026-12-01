@@ -171,7 +171,8 @@ FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形
 | `data/RemotePlaylistRepository.kt` | 远程/本机候选源探测与拉取 |
 | `ui/ChannelAdapter.kt` | RecyclerView 适配器（DiffUtil + Glide RGB_565） |
 | `util/HttpFetcher.kt` | HTTP 拉取工具 |
-| `web/LocalAdminServer.kt` | NanoHTTPD Web 后台（端口 5220） |
+| `web/LocalAdminServer.kt` | NanoHTTPD Web 后台（端口 5220）：路由 + 状态快照，页面在 `assets/web/` |
+| `assets/web/` | 后台前端：`index.html` / `logs.html` / `admin.css` / `app.js` / `logs.js` |
 | `web/LocalAdminServerManager.kt` | 后台生命周期与候选 URL |
 | `web/PlaylistStore.kt` | 直播源管理模式（内置 / 自定义 / 粘贴） |
 | `web/AudioGainPrefs.kt` | 音频增益持久化（SharedPreferences `audio_prefs`），供 Web 后台调节 |
@@ -252,6 +253,20 @@ adb shell cat /data/data/com.tivimatelite/cache/tivimate_diag.txt
 adb forward tcp:5220 tcp:5220
 # 然后访问 http://127.0.0.1:5220/
 ```
+
+后台页面与样式脚本已从 Kotlin 字符串抽离到 `app/src/main/assets/web/`，服务端只保留路由与数据：
+
+| 资源 / 路由 | 说明 |
+|---|---|
+| `GET /`、`GET /logs` | 控制台首页、运行日志页（`index.html` / `logs.html`） |
+| `GET /admin.css`、`/app.js`、`/logs.js` | 静态资源，白名单路由，无任何 CDN / 远程字体依赖 |
+| `GET /api/state` | 状态快照 JSON：模式、源列表、增益区间、自启、内置频道数、端口、版本 |
+| `POST /mode`、`/source/add`、`/source/add-content`、`/source/select`、`/source/delete`、`/audio/gain`、`/boot/toggle`、`/logs/clear` | 写操作。带 `Accept: application/json` 时返回 JSON；普通表单提交仍 302 跳转，旧链接与 curl 继续可用 |
+| `GET /channels.m3u`、`/playlist` | 生效节目单（播放器与本机回环拉取） |
+| `GET /logs/raw` | 内存日志纯文本，日志页每 2s 轮询 |
+
+控制台为深/浅色自适应响应式布局，交互走同源 fetch 无刷新提交；`/api/state` 刻意不触发远程源拉取，
+避免轮询被网络超时拖慢。
 
 后台首页提供**音频增益**滑块（`POST /audio/gain`，字段 `gain`，范围 1.00–3.00）：
 
