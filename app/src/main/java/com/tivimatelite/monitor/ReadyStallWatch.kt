@@ -50,7 +50,14 @@ class ReadyStallWatch(
     private var noPlaybackDurationMs = 0L
     private var lastRxBytesForStall = -1L
     private var consecutiveStallRecoveries = 0
-    private var lastStallRecoveryAtMs = 0L
+
+    /**
+     * 上次自动恢复的时刻；`null` 表示还没恢复过。
+     *
+     * 不能用 0 当哨兵：测试里时钟从 0 开始，`nowMs - 0` 会被误判成"刚恢复过"而永远不触发。
+     * 生产环境的时钟是 epoch 毫秒，这个坑不会暴露出来，但语义本身就是错的。
+     */
+    private var lastStallRecoveryAtMs: Long? = null
 
     fun setPlaybackExpected(expected: Boolean) {
         playbackExpected = expected
@@ -238,7 +245,10 @@ class ReadyStallWatch(
         if (noPlaybackDurationMs < NO_PLAYBACK_TIMEOUT_MS) return false
 
         // 刚恢复过就别连着再来一次，等重播后的画面起来
-        if (nowMs - lastStallRecoveryAtMs < NO_PLAYBACK_RECOVERY_COOLDOWN_MS) return false
+        val lastRecoveredAt = lastStallRecoveryAtMs
+        if (lastRecoveredAt != null && nowMs - lastRecoveredAt < NO_PLAYBACK_RECOVERY_COOLDOWN_MS) {
+            return false
+        }
 
         if (consecutiveStallRecoveries >= MAX_NO_PLAYBACK_RECOVERIES) {
             // 连续重试仍无画面，停止自动恢复，避免无限重播；用户换台后计数会重置
