@@ -2,6 +2,7 @@ package com.tivimatelite.switcher
 
 import com.tivimatelite.loader.ChannelGroup
 import com.tivimatelite.player.PlayableHostStore
+import com.tivimatelite.ui.ChannelOverlayInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -15,7 +16,7 @@ class ChannelSwitcher(
     private val getCurrentSourceIndex: () -> Int,
     private val setCurrentSourceIndex: (Int) -> Unit,
     private val getActivePlaylistSource: () -> String,
-    private val showChannelNumberOverlay: (String) -> Unit,
+    private val showChannelOverlay: (ChannelOverlayInfo) -> Unit,
     private val onReadyStallWarmup: () -> Unit,
     private val savePlayback: (channelName: String, sourceIndex: Int, url: String) -> Unit,
     private val playUrl: (url: String, forceHls: Boolean) -> Unit,
@@ -46,7 +47,7 @@ class ChannelSwitcher(
         val size = channelGroups.size
         val base = pendingSwitchIndex ?: if (getCurrentChannelIndex() >= 0) getCurrentChannelIndex() else 0
         pendingSwitchIndex = (base + delta + size) % size
-        showChannelNumberOverlay((pendingSwitchIndex!! + 1).toString())
+        showChannelOverlay(buildChannelOverlay(pendingSwitchIndex!!))
 
         switchDebounceJob?.cancel()
         switchDebounceJob = scope.launch {
@@ -68,7 +69,14 @@ class ChannelSwitcher(
         pendingSourceDelta += delta
         val current = getCurrentSourceIndex().coerceIn(0, size - 1)
         val preview = (((current + pendingSourceDelta) % size) + size) % size
-        showChannelNumberOverlay("线路 ${preview + 1}/$size")
+        val previewGroup = channelGroups[channelIndex]
+        showChannelOverlay(
+            ChannelOverlayInfo(
+                badge = formatChannelNumber(channelIndex, channelGroups.size),
+                name = previewGroup.name,
+                meta = "线路 ${preview + 1}/$size"
+            )
+        )
 
         sourceSwitchDebounceJob?.cancel()
         sourceSwitchDebounceJob = scope.launch {
@@ -112,7 +120,7 @@ class ChannelSwitcher(
         // P0: 优先选择记忆中可播放的域名
         val preferredSourceIdx = findPreferredSourceIndex(channelGroups[getCurrentChannelIndex()])
         setCurrentSourceIndex(preferredSourceIdx)
-        showChannelNumberOverlay((getCurrentChannelIndex() + 1).toString())
+        showChannelOverlay(buildChannelOverlay(getCurrentChannelIndex()))
         playCurrentSource(resetAttempts = true)
     }
 
@@ -278,6 +286,36 @@ class ChannelSwitcher(
 
     fun describeActiveSource(): String = getActivePlaylistSource()
 
+    /**
+     * 换台浮层内容：补零序号 + 台名 + 「共 N 个频道 · 线路 x/y」。
+     * 序号按总台数补零到同宽，连续换台时数字宽度恒定、不左右跳动。
+     */
+    private fun buildChannelOverlay(channelIndex: Int): ChannelOverlayInfo {
+        val groups = getChannelGroups()
+        if (channelIndex !in groups.indices) {
+            return ChannelOverlayInfo(badge = (channelIndex + 1).toString())
+        }
+
+        val group = groups[channelIndex]
+        val metaParts = mutableListOf("共 ${groups.size} 个频道")
+        if (group.sources.size > 1) {
+            val source = getCurrentSourceIndex().coerceIn(0, group.sources.lastIndex) + 1
+            metaParts.add("线路 $source/${group.sources.size}")
+        }
+
+        return ChannelOverlayInfo(
+            badge = formatChannelNumber(channelIndex, groups.size),
+            name = group.name,
+            meta = metaParts.joinToString(" · ")
+        )
+    }
+
+    /** 序号补零到与总台数同宽：187 个频道时显示 013，而不是 13。 */
+    private fun formatChannelNumber(channelIndex: Int, total: Int): String {
+        val width = total.toString().length.coerceIn(1, MAX_BADGE_DIGITS)
+        return (channelIndex + 1).toString().padStart(width, '0')
+    }
+
     /** P0: 从记忆中找已证明可播放的源索引 */
     private fun findPreferredSourceIndex(group: ChannelGroup): Int {
         val playableHosts = getPlayableHosts()
@@ -320,5 +358,7 @@ class ChannelSwitcher(
         private const val SINGLE_SOURCE_RETRY_MAX_COUNT = 3
         // P2: 15s 初始加载超时
         private const val CHANNEL_LOAD_TIMEOUT_MS = 15000L
+        // 序号补零上限：超过 9999 个频道不再补零，避免序号位过宽
+        private const val MAX_BADGE_DIGITS = 4
     }
 }

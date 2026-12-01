@@ -1,6 +1,7 @@
 package com.tivimatelite.switcher
 
 import com.tivimatelite.loader.ChannelGroup
+import com.tivimatelite.ui.ChannelOverlayInfo
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -15,7 +16,7 @@ class ChannelSwitcherTest {
     fun `requestSwitchByDelta debounces and switches to computed target`() = runTest {
         var currentChannelIndex = 1
         var currentSourceIndex = 0
-        val overlays = mutableListOf<String>()
+        val overlays = mutableListOf<ChannelOverlayInfo>()
         val plays = mutableListOf<Pair<Int, Boolean>>()
 
         val switcher = ChannelSwitcher(
@@ -32,7 +33,7 @@ class ChannelSwitcherTest {
             getCurrentSourceIndex = { currentSourceIndex },
             setCurrentSourceIndex = { currentSourceIndex = it },
             getActivePlaylistSource = { "remote" },
-            showChannelNumberOverlay = overlays::add,
+            showChannelOverlay = overlays::add,
             onReadyStallWarmup = {},
             savePlayback = { _, _, _ -> },
             playUrl = { _, forceHls -> plays += currentChannelIndex to forceHls },
@@ -52,7 +53,7 @@ class ChannelSwitcherTest {
         advanceTimeBy(1)
         runCurrent()
         assertEquals(2, currentChannelIndex)
-        assertEquals(listOf("3", "3"), overlays)
+        assertEquals(listOf("3", "3"), overlays.map { it.badge })
         assertEquals(listOf(2 to false), plays)
     }
 
@@ -77,7 +78,7 @@ class ChannelSwitcherTest {
             getCurrentSourceIndex = { currentSourceIndex },
             setCurrentSourceIndex = { currentSourceIndex = it },
             getActivePlaylistSource = { "remote" },
-            showChannelNumberOverlay = {},
+            showChannelOverlay = {},
             onReadyStallWarmup = {},
             savePlayback = { _, _, _ -> },
             playUrl = { _, forceHls -> plays += currentSourceIndex to forceHls },
@@ -122,7 +123,7 @@ class ChannelSwitcherTest {
             getCurrentSourceIndex = { currentSourceIndex },
             setCurrentSourceIndex = { currentSourceIndex = it },
             getActivePlaylistSource = { "remote" },
-            showChannelNumberOverlay = {},
+            showChannelOverlay = {},
             onReadyStallWarmup = {},
             savePlayback = { _, _, _ -> },
             playUrl = { _, forceHls -> plays += currentSourceIndex to forceHls },

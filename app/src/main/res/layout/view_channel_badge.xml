@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  换台浮层：左侧频道序号 + 右侧台名/辅助信息。
+  设计约束：
+  - 只在换台/输入频道号的瞬间出现，不抢焦点（focusable=false），不遮挡播放控制。
+  - 序号用等宽数字（tnum），换台时数字宽度不跳动。
+  - clipToOutline=true 让左侧强调色条被圆角裁切，避免圆角外露直角。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/channelBadgeRoot"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:layout_gravity="bottom|start"
+    android:layout_marginStart="28dp"
+    android:layout_marginBottom="40dp"
+    android:background="@drawable/bg_channel_badge"
+    android:clipToOutline="true"
+    android:elevation="8dp"
+    android:focusable="false"
+    android:focusableInTouchMode="false"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:visibility="gone">
+
+    <View
+        android:id="@+id/channelBadgeAccent"
+        android:layout_width="4dp"
+        android:layout_height="match_parent"
+        android:background="#FF4C8DFF" />
+
+    <TextView
+        android:id="@+id/channelBadgeNumber"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:fontFeatureSettings="tnum"
+        android:maxLines="1"
+        android:minWidth="108dp"
+        android:paddingStart="20dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="10dp"
+        android:textColor="#FFFFFFFF"
+        android:textSize="42sp"
+        android:textStyle="bold" />
+
+    <View
+        android:layout_width="1dp"
+        android:layout_height="46dp"
+        android:layout_marginEnd="16dp"
+        android:background="#33FFFFFF" />
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingTop="12dp"
+        android:paddingEnd="22dp"
+        android:paddingBottom="12dp">
+
+        <TextView
+            android:id="@+id/channelBadgeName"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:maxWidth="380dp"
+            android:textColor="#FFFFFFFF"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/channelBadgeMeta"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:maxWidth="380dp"
+            android:textColor="#B3FFFFFF"
+            android:textSize="13sp" />
+    </LinearLayout>
+</LinearLayout>

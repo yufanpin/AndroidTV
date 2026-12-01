@@ -17,6 +17,7 @@ import com.tivimatelite.player.PlayableHostStore
 import com.tivimatelite.player.PlayerManager
 import com.tivimatelite.player.PlaybackHistoryStore
 import com.tivimatelite.switcher.ChannelSwitcher
+import com.tivimatelite.ui.ChannelOverlay
 import com.tivimatelite.web.AppLogStore
 import com.tivimatelite.web.AudioGainPrefs
 import com.tivimatelite.web.FileLogStore
@@ -38,6 +39,7 @@ class MainActivity : AppCompatActivity() {
     private var backendInfoHideJob: Job? = null
     private var reloadChannelsJob: Job? = null
     private lateinit var inputHandler: InputHandler
+    private lateinit var channelOverlay: ChannelOverlay
     private lateinit var channelLoader: ChannelLoader
     private lateinit var channelSwitcher: ChannelSwitcher
     private lateinit var readyStallWatch: ReadyStallWatch
@@ -114,11 +116,20 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
         binding.playerSurface.setZOrderMediaOverlay(true)
         binding.backendInfoText.bringToFront()
-        binding.channelNumberText.bringToFront()
+        binding.channelBadge.root.bringToFront()
         binding.netSpeedText.bringToFront()
 
         LocalAdminServerManager.start(this)
         AppLogStore.i(TAG, "Admin ready at ${LocalAdminServerManager.getAdminUrl()}")
+
+        channelOverlay = ChannelOverlay(
+            scope = scope,
+            root = binding.channelBadge.root,
+            numberText = binding.channelBadge.channelBadgeNumber,
+            nameText = binding.channelBadge.channelBadgeName,
+            metaText = binding.channelBadge.channelBadgeMeta,
+            accent = binding.channelBadge.channelBadgeAccent
+        )
 
         channelLoader = ChannelLoader(this)
         channelSwitcher = ChannelSwitcher(
@@ -129,7 +140,7 @@ class MainActivity : AppCompatActivity() {
             getCurrentSourceIndex = { currentSourceIndex },
             setCurrentSourceIndex = { currentSourceIndex = it },
             getActivePlaylistSource = { activePlaylistSource },
-            showChannelNumberOverlay = { text -> inputHandler.showChannelNumberOverlay(text) },
+            showChannelOverlay = { info -> channelOverlay.show(info) },
             onReadyStallWarmup = {
                 cancelReadyStallWatch()
                 readyStallIgnoreUntilMs = System.currentTimeMillis() + READY_STALL_WARMUP_MS
@@ -197,7 +208,10 @@ class MainActivity : AppCompatActivity() {
             scope = scope,
             channelCountProvider = { channelGroups.size },
             onChannelRequest = { targetIndex -> channelSwitcher.switchChannelImmediately(targetIndex) },
-            channelNumberText = binding.channelNumberText
+            // 输入预览沿用浮层，但隐藏时机由 InputHandler 自己按"输入缓冲"续期
+            showOverlay = { info -> channelOverlay.show(info, autoHideMs = 0) },
+            hideOverlay = { channelOverlay.hide() },
+            channelNameProvider = { index -> channelGroups.getOrNull(index)?.name }
         )
 
         PlayerManager.setEvents(playerListener)

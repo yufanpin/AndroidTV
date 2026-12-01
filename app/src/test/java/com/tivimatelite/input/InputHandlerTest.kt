@@ -1,6 +1,7 @@
 package com.tivimatelite.input
 
 import android.view.KeyEvent
+import com.tivimatelite.ui.ChannelOverlayInfo
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -12,7 +13,7 @@ class InputHandlerTest {
 
     @Test
     fun `numeric input buffers digits then requests channel after delay`() = runTest {
-        val overlays = mutableListOf<String>()
+        val overlays = mutableListOf<ChannelOverlayInfo>()
         val requests = mutableListOf<Int>()
         val handler = InputHandler(
             scope = this,
@@ -27,7 +28,7 @@ class InputHandlerTest {
         advanceTimeBy(899)
         runCurrent()
 
-        assertEquals(listOf("1", "12"), overlays)
+        assertEquals(listOf("1", "12"), overlays.map { it.badge })
         assertEquals(emptyList<Int>(), requests)
 
         advanceTimeBy(1)
@@ -38,7 +39,7 @@ class InputHandlerTest {
 
     @Test
     fun `numeric input resets after four digits and keeps numpad mapping`() = runTest {
-        val overlays = mutableListOf<String>()
+        val overlays = mutableListOf<ChannelOverlayInfo>()
         val requests = mutableListOf<Int>()
         val handler = InputHandler(
             scope = this,
@@ -56,13 +57,13 @@ class InputHandlerTest {
         advanceTimeBy(900)
         runCurrent()
 
-        assertEquals(listOf("1", "12", "123", "1234", "5"), overlays)
+        assertEquals(listOf("1", "12", "123", "1234", "5"), overlays.map { it.badge })
         assertEquals(listOf(4), requests)
     }
 
     @Test
     fun `out of range zero empty and unknown keys do not request channel`() = runTest {
-        val overlays = mutableListOf<String>()
+        val overlays = mutableListOf<ChannelOverlayInfo>()
         val requests = mutableListOf<Int>()
         val handler = InputHandler(
             scope = this,
@@ -81,13 +82,13 @@ class InputHandlerTest {
         runCurrent()
 
         assertEquals(false, handler.handleNumericKey(KeyEvent.KEYCODE_DPAD_UP))
-        assertEquals(listOf("0", "9"), overlays)
+        assertEquals(listOf("0", "9"), overlays.map { it.badge })
         assertEquals(emptyList<Int>(), requests)
     }
 
     @Test
     fun `overlay hides after unchanged delay`() = runTest {
-        val overlays = mutableListOf<String>()
+        val overlays = mutableListOf<ChannelOverlayInfo>()
         var hideCount = 0
         val handler = InputHandler(
             scope = this,
@@ -97,14 +98,14 @@ class InputHandlerTest {
             hideOverlay = { hideCount += 1 }
         )
 
-        handler.showChannelNumberOverlay("7")
+        handler.showOverlayWithTimeout(ChannelOverlayInfo("7"))
         advanceTimeBy(1499)
         runCurrent()
         assertEquals(0, hideCount)
 
         advanceTimeBy(1)
         runCurrent()
-        assertEquals(listOf("7"), overlays)
+        assertEquals(listOf("7"), overlays.map { it.badge })
         assertEquals(1, hideCount)
     }
 }
