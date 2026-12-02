@@ -99,6 +99,27 @@ class AdminFeatureSourceTest {
     }
 
     @Test
+    fun localAdminServer_exposesSourceEditingRoutes() {
+        assertTrue(serverSource.contains("/source/detail"))
+        assertTrue(serverSource.contains("/source/update"))
+        assertTrue(serverSource.contains("PlaylistStore.updateCustomSource"))
+        assertTrue(appJs.contains("/source/detail"))
+        assertTrue(appJs.contains("/source/update"))
+        assertTrue(indexHtml.contains("编辑"))
+        assertTrue(adminCss.contains(".source-editor"))
+    }
+
+    @Test
+    fun playlistStore_supportsUpdatingExistingSource() {
+        val source = File(
+            "src/main/java/com/tivimatelite/web/PlaylistStore.kt"
+        ).readText()
+
+        assertTrue(source.contains("fun updateCustomSource"))
+        assertTrue(source.contains("fun getPastedContent"))
+    }
+
+    @Test
     fun manifest_containsBootReceiverPermissionAndRegistration() {
         val source = File(
             "src/main/AndroidManifest.xml"

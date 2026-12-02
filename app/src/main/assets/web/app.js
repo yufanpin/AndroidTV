@@ -11,6 +11,8 @@
   var state = null;
   var pollTimer = null;
   var gainTimer = null;
+  /** 正在编辑的源：{id, name, url, pasted, content}。字段实时回写，轮询重渲染不会冲掉输入。 */
+  var editor = null;
 
   var dom = {};
 
@@ -202,6 +204,15 @@
 
       var actions = document.createElement('span');
       actions.className = 'source__actions';
+
+      var edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'btn btn--mini';
+      edit.dataset.action = 'edit';
+      edit.dataset.id = source.id;
+      edit.textContent = '编辑';
+      actions.appendChild(edit);
+
       var del = document.createElement('button');
       del.type = 'button';
       del.className = 'btn btn--danger';
@@ -213,6 +224,150 @@
       li.appendChild(actions);
 
       dom.sourceList.appendChild(li);
+
+      if (editor && editor.id === source.id) {
+        dom.sourceList.appendChild(buildEditorPanel());
+      }
+    });
+
+    if (editor && !sources.some(function (source) { return source.id === editor.id; })) {
+      closeEditor();
+    }
+  }
+
+  /* ------------------------------------------------------------ 源编辑面板 */
+
+  function openEditor(id) {
+    return post('/source/detail', { id: id }).then(function (data) {
+      editor = {
+        id: data.id,
+        name: data.name || '',
+        url: data.url || '',
+        pasted: !!data.pasted,
+        content: data.content || ''
+      };
+      render();
+    }).catch(function (error) {
+      toast(error.message || '无法读取源信息', 'error');
+    });
+  }
+
+  function closeEditor() {
+    editor = null;
+  }
+
+  /** 构建行内编辑面板。字段值来自 editor 模型，输入时回写模型，避免轮询重渲染丢内容。 */
+  function buildEditorPanel() {
+    var li = document.createElement('li');
+    li.className = 'source-editor';
+
+    var title = document.createElement('div');
+    title.className = 'source-editor__title';
+    title.textContent = editor.pasted ? '编辑粘贴源' : '编辑远程源';
+    li.appendChild(title);
+
+    var grid = document.createElement('div');
+    grid.className = 'source-editor__grid';
+
+    var nameField = document.createElement('label');
+    nameField.className = 'field';
+    var nameLabel = document.createElement('span');
+    nameLabel.className = 'field-label';
+    nameLabel.textContent = '源名称';
+    var nameInput = document.createElement('input');
+    nameInput.className = 'input';
+    nameInput.type = 'text';
+    nameInput.maxLength = 64;
+    nameInput.value = editor.name;
+    nameInput.addEventListener('input', function () { editor.name = nameInput.value; });
+    nameField.appendChild(nameLabel);
+    nameField.appendChild(nameInput);
+    grid.appendChild(nameField);
+
+    if (editor.pasted) {
+      var contentField = document.createElement('label');
+      contentField.className = 'field field--grow';
+      var contentLabel = document.createElement('span');
+      contentLabel.className = 'field-label';
+      contentLabel.textContent = '节目单内容';
+      var contentInput = document.createElement('textarea');
+      contentInput.className = 'input input--mono';
+      contentInput.rows = 9;
+      contentInput.spellcheck = false;
+      contentInput.value = editor.content;
+      contentInput.addEventListener('input', function () { editor.content = contentInput.value; });
+      contentField.appendChild(contentLabel);
+      contentField.appendChild(contentInput);
+      grid.appendChild(contentField);
+    } else {
+      var urlField = document.createElement('label');
+      urlField.className = 'field field--grow';
+      var urlLabel = document.createElement('span');
+      urlLabel.className = 'field-label';
+      urlLabel.textContent = 'M3U 地址';
+      var urlInput = document.createElement('input');
+      urlInput.className = 'input input--mono';
+      urlInput.type = 'text';
+      urlInput.spellcheck = false;
+      urlInput.value = editor.url;
+      urlInput.addEventListener('input', function () { editor.url = urlInput.value; });
+      urlField.appendChild(urlLabel);
+      urlField.appendChild(urlInput);
+      grid.appendChild(urlField);
+    }
+
+    li.appendChild(grid);
+
+    var note = document.createElement('p');
+    note.className = 'note';
+    note.textContent = editor.pasted
+      ? '保存后立即重载节目单并重播当前频道；源类型不可更改。'
+      : '保存后立即重载节目单并重播当前频道；源类型不可更改。';
+    li.appendChild(note);
+
+    var actions = document.createElement('div');
+    actions.className = 'source-editor__actions';
+
+    var save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'btn btn--primary';
+    save.dataset.action = 'save';
+    save.textContent = '保存';
+    save.addEventListener('click', function () { saveEditor(save); });
+    actions.appendChild(save);
+
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn btn--ghost';
+    cancel.dataset.action = 'cancel';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', function () {
+      closeEditor();
+      render();
+    });
+    actions.appendChild(cancel);
+
+    li.appendChild(actions);
+    return li;
+  }
+
+  function saveEditor(button) {
+    if (!editor) return;
+    var payload = { id: editor.id, name: editor.name };
+    if (editor.pasted) {
+      if (!editor.content.trim()) { toast('节目单内容不能为空', 'error'); return; }
+      payload.content = editor.content;
+    } else {
+      if (!editor.url.trim()) { toast('M3U 地址不能为空', 'error'); return; }
+      payload.url = editor.url;
+    }
+
+    withBusy(button, post('/source/update', payload)).then(function () {
+      closeEditor();
+      toast('源已更新', 'ok');
+      return reload();
+    }).catch(function (error) {
+      toast(error.message || '保存失败', 'error');
     });
   }
 
@@ -328,9 +483,15 @@
         return;
       }
 
+      if (button.dataset.action === 'edit') {
+        openEditor(id);
+        return;
+      }
+
       if (button.dataset.action === 'delete') {
         var name = button.dataset.name || '该源';
         if (!window.confirm('删除「' + name + '」？此操作不可撤销。')) return;
+        if (editor && editor.id === id) closeEditor();
         mutate(button, post('/source/delete', { id: id }), '已删除');
       }
     });

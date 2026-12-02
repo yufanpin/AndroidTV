@@ -81,6 +81,57 @@ object PlaylistStore {
         return source
     }
 
+    /**
+     * 读取某个粘贴源已保存的节目单内容，供后台编辑框回填。
+     * 非粘贴源或内容缺失返回 null。
+     */
+    fun getPastedContent(context: Context, id: String): String? {
+        return loadFromStoredContent(context, id)
+    }
+
+    /**
+     * 编辑已有自定义源：改名称，并按源类型改写其内容——
+     * 粘贴源改节目单文本，远程源改 M3U 地址。
+     *
+     * 源类型不可变：粘贴源不能改成远程源，反之亦然（两种类型的存储位置不同，
+     * 混用会让「地址」与「内容」语义打架）。需要换类型请删了重建。
+     * 源不存在，或按类型传入的内容为空，返回 null 供后台回传失败原因。
+     */
+    fun updateCustomSource(
+        context: Context,
+        id: String,
+        name: String,
+        url: String?,
+        content: String?
+    ): CustomSource? {
+        val sources = getCustomSources(context).toMutableList()
+        val index = sources.indexOfFirst { it.id == id }
+        if (index < 0) return null
+
+        val old = sources[index]
+        val trimmedName = name.trim().ifEmpty { old.name }
+
+        val updated: CustomSource
+        val newContent: String?
+        if (old.usesPastedContent) {
+            val body = content?.trim().orEmpty()
+            if (body.isEmpty()) return null
+            updated = old.copy(name = trimmedName)
+            newContent = body
+        } else {
+            val target = url?.trim().orEmpty()
+            if (target.isEmpty()) return null
+            updated = old.copy(name = trimmedName, url = target)
+            newContent = null
+        }
+
+        sources[index] = updated
+        saveCustomSources(context, sources)
+        if (newContent != null) savePastedContent(context, id, newContent)
+        AppLogStore.i("PlaylistStore", "编辑自定义源: ${updated.name}")
+        return updated
+    }
+
     fun deleteCustomSource(context: Context, id: String) {
         val sources = getCustomSources(context).filterNot { it.id == id }
         saveCustomSources(context, sources)

@@ -443,6 +443,40 @@ h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 
 .source__actions { display: flex; align-items: center; gap: 6px; }
 
+/* 行内源编辑面板：点「编辑」后插在该源下方 */
+.source-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.source-editor__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.source-editor__grid { display: flex; flex-wrap: wrap; gap: 12px; }
+.source-editor__grid .field { flex: 1 1 240px; }
+.source-editor__grid textarea.input { min-height: 180px; }
+
+.source-editor__actions { display: flex; gap: 8px; }
+
+.btn--mini {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  background: transparent;
+  color: var(--text-dim);
+}
+
+.btn--mini:hover { background: var(--surface-3); color: var(--text); }
+
 .empty {
   display: flex;
   flex-direction: column;

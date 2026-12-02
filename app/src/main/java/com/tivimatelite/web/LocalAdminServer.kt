@@ -121,6 +121,48 @@ class LocalAdminServer(
                 }
             }
 
+            "/source/detail" -> {
+                val id = param(session, "id")
+                val source = PlaylistStore.getCustomSources(appContext).firstOrNull { it.id == id }
+                if (source == null) {
+                    reject(session, "源不存在")
+                } else {
+                    respond(
+                        session,
+                        JSONObject()
+                            .put("ok", true)
+                            .put("id", source.id)
+                            .put("name", source.name)
+                            .put("url", source.url)
+                            .put("pasted", source.usesPastedContent)
+                            .put(
+                                "content",
+                                if (source.usesPastedContent) {
+                                    PlaylistStore.getPastedContent(appContext, source.id).orEmpty()
+                                } else {
+                                    ""
+                                }
+                            )
+                    )
+                }
+            }
+
+            "/source/update" -> {
+                val id = param(session, "id")
+                val updated = PlaylistStore.updateCustomSource(
+                    appContext,
+                    id,
+                    param(session, "name"),
+                    param(session, "url"),
+                    param(session, "content")
+                )
+                if (updated == null) {
+                    reject(session, "源不存在或内容为空")
+                } else {
+                    respond(session, JSONObject().put("ok", true).put("id", updated.id).put("name", updated.name))
+                }
+            }
+
             "/source/select" -> {
                 val id = param(session, "id")
                 PlaylistStore.selectCustomSource(appContext, id)

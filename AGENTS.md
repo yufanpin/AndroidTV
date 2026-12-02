@@ -90,7 +90,7 @@ powershell -c "while(1){sleep 5; adb shell echo alive > $null}"
 | `util/HttpFetcher.kt` | HTTP 拉取工具 |
 | `web/LocalAdminServer.kt` | NanoHTTPD Web 后台（端口 5220） |
 | `web/LocalAdminServerManager.kt` | 后台生命周期管理 + 播放列表候选 URL |
-| `web/PlaylistStore.kt` | 直播源管理模式（内置 / 自定义 / 粘贴） |
+| `web/PlaylistStore.kt` | 直播源管理模式（内置 / 自定义 / 粘贴），含源的增删改查 |
 | `web/BootPrefs.kt` | 开机自启开关 |
 | `web/FileLogStore.kt` | 文件日志（`cacheDir/tivimate_diag.txt`），含未捕获异常处理器 |
 | `web/AppLogStore.kt` | 内存环形缓冲区日志（500 行），供 Web 后台查看 |
@@ -194,3 +194,4 @@ adb uninstall com.tivimatelite
 - **PowerShell 中 `$pid` 是只读自动变量**，永远不能赋值，用 `$currentProcId` 代替
 - 修改 `app/build.gradle.kts` 中的 `PLAYLIST_URL` 来切换远程直播源
 - Web 后台：`http://<盒子IP>:5220/`（日志实时刷新，2s 轮询）
+- Web 后台可**编辑**自定义源：`POST /source/detail` 取详情、`POST /source/update` 落盘；源类型（粘贴/远程）不可改

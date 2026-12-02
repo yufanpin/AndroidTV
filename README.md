@@ -267,6 +267,7 @@ adb forward tcp:5220 tcp:5220
 | `GET /admin.css`、`/app.js`、`/logs.js` | 静态资源，白名单路由，无任何 CDN / 远程字体依赖 |
 | `GET /api/state` | 状态快照 JSON：模式、源列表、增益区间、解码模式、自启、内置频道数、端口、版本 |
 | `POST /mode`、`/source/add`、`/source/add-content`、`/source/select`、`/source/delete`、`/audio/gain`、`/decoder/mode`、`/boot/toggle`、`/logs/clear` | 写操作。带 `Accept: application/json` 时返回 JSON；普通表单提交仍 302 跳转，旧链接与 curl 继续可用 |
+| `POST /source/detail`、`/source/update` | 编辑自定义源：`detail` 回填名称/地址/粘贴内容，`update` 落盘并触发节目单热重载 |
 | `GET /channels.m3u`、`/playlist` | 生效节目单（播放器与本机回环拉取） |
 | `GET /logs/raw` | 内存日志纯文本，日志页每 2s 轮询 |
 
@@ -279,6 +280,18 @@ adb forward tcp:5220 tcp:5220
   （IJK 的 `af` 选项只在 prepare 时读取，播放中不重播不生效）；未播放时于下次播放生效。
 - 越界值自动钳位（`>3.00→3.00`、`<1.00→1.00`）；非法/空输入被忽略并记一条 `audio/gain ignored` 警告。
 - 开机先应用持久化增益再首次 prepare，确保开机首个频道即带正确滤镜。
+
+### 编辑自定义源
+
+后台「自定义源」列表每一行都有**编辑**按钮，点开即在行内展开编辑面板：
+
+- 粘贴源可改**名称**与**节目单内容**（内容原文回填，保存时整段覆盖）；
+- 远程源可改**名称**与 **M3U 地址**；
+- **源类型不可更改**（粘贴 ⇄ 远程），需要换类型请删除后重建；
+- 保存后 `PlaylistStore` 落盘，播放列表指纹随之变化，`ReadyStallWatch` 立即重载节目单并重播当前频道；
+- 编辑器里的输入会实时保留，20s 的状态轮询不会把正在编辑的内容冲掉。
+
+对应接口：`POST /source/detail`（参数 `id`）与 `POST /source/update`（参数 `id`、`name`，粘贴源传 `content`，远程源传 `url`）。
 
 ### 长测与恢复
 
