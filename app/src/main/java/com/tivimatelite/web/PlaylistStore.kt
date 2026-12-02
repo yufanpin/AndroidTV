@@ -93,9 +93,10 @@ object PlaylistStore {
      * 编辑已有自定义源：改名称，并按源类型改写其内容——
      * 粘贴源改节目单文本，远程源改 M3U 地址。
      *
+     * 对应字段留空表示**保留原值**（只改名称时不必重传整段节目单）。
      * 源类型不可变：粘贴源不能改成远程源，反之亦然（两种类型的存储位置不同，
      * 混用会让「地址」与「内容」语义打架）。需要换类型请删了重建。
-     * 源不存在，或按类型传入的内容为空，返回 null 供后台回传失败原因。
+     * 源不存在返回 null，供后台回传失败原因。
      */
     fun updateCustomSource(
         context: Context,
@@ -115,13 +116,11 @@ object PlaylistStore {
         val newContent: String?
         if (old.usesPastedContent) {
             val body = content?.trim().orEmpty()
-            if (body.isEmpty()) return null
             updated = old.copy(name = trimmedName)
-            newContent = body
+            newContent = body.ifEmpty { null }
         } else {
             val target = url?.trim().orEmpty()
-            if (target.isEmpty()) return null
-            updated = old.copy(name = trimmedName, url = target)
+            updated = old.copy(name = trimmedName, url = target.ifEmpty { old.url })
             newContent = null
         }
 

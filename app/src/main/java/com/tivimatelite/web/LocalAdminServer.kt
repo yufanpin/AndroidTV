@@ -157,7 +157,7 @@ class LocalAdminServer(
                     param(session, "content")
                 )
                 if (updated == null) {
-                    reject(session, "源不存在或内容为空")
+                    reject(session, "源不存在")
                 } else {
                     respond(session, JSONObject().put("ok", true).put("id", updated.id).put("name", updated.name))
                 }

@@ -287,11 +287,12 @@ adb forward tcp:5220 tcp:5220
 
 - 粘贴源可改**名称**与**节目单内容**（内容原文回填，保存时整段覆盖）；
 - 远程源可改**名称**与 **M3U 地址**；
+- 内容/地址留空表示**保留原值**（只改名称不必重传整段节目单）；
 - **源类型不可更改**（粘贴 ⇄ 远程），需要换类型请删除后重建；
 - 保存后 `PlaylistStore` 落盘，播放列表指纹随之变化，`ReadyStallWatch` 立即重载节目单并重播当前频道；
 - 编辑器里的输入会实时保留，20s 的状态轮询不会把正在编辑的内容冲掉。
 
-对应接口：`POST /source/detail`（参数 `id`）与 `POST /source/update`（参数 `id`、`name`，粘贴源传 `content`，远程源传 `url`）。
+对应接口：`POST /source/detail`（参数 `id`）与 `POST /source/update`（参数 `id`、`name`，粘贴源传 `content`，远程源传 `url`；后两者留空即保留原值）。
 
 ### 长测与恢复
 
