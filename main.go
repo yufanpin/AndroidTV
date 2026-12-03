@@ -634,36 +634,41 @@ func doFlight(pid string, fn func() (string, error)) (url string, err error) {
 // 拿一个候选地址真拉一次，确认真能返回可播 m3u8 才算有效。
 //   - master 清单：挑最高码率变体，并再验一层，返回变体地址
 //   - 媒体清单：要求至少有一个分片，否则视为空清单（过期/被降级）
-func probePlaylist(playlistURL string) (string, bool) {
+//
+// 第三个返回值是失败原因（HTTP 码 + 响应体开头），排查上游翻脸时靠它定位，
+// 不要退回成只有 bool 的写法。
+func probePlaylist(playlistURL string) (string, bool, string) {
 	res, err := doGet(clientFollow, playlistURL, []string{"User-Agent: " + miguUA})
 	if err != nil {
-		return "", false
+		return "", false, "请求失败: " + err.Error()
 	}
 	text, ok := m3u8Body(res.body)
 	if !ok {
-		return "", false
+		head := truncate(strings.TrimSpace(strings.ReplaceAll(res.body, "\n", " ")), 120)
+		return "", false, fmt.Sprintf("非 m3u8 (http=%d, body=%q)", res.status, head)
 	}
 
 	if strings.Contains(strings.ToUpper(text), "#EXT-X-STREAM-INF") {
 		best := pickBestVariant(text, playlistURL)
 		if best == "" {
-			return "", false
+			return "", false, "master 清单里挑不出变体"
 		}
 		sub, err := doGet(clientFollow, best, []string{"User-Agent: " + miguUA})
 		if err != nil {
-			return "", false
+			return "", false, "变体请求失败: " + err.Error()
 		}
 		if _, ok := m3u8Body(sub.body); !ok {
-			return "", false
+			head := truncate(strings.TrimSpace(strings.ReplaceAll(sub.body, "\n", " ")), 120)
+			return "", false, fmt.Sprintf("变体非 m3u8 (http=%d, body=%q)", sub.status, head)
 		}
-		return best, true
+		return best, true, ""
 	}
 
 	// rewriteAbsolute 在此兼作结构校验：绝对化后若一个分片行都没有，说明清单是空的
-	if countSegments(rewriteAbsolute(text, playlistURL)) == 0 {
-		return "", false
+	if n := countSegments(rewriteAbsolute(text, playlistURL)); n == 0 {
+		return "", false, "空清单（0 个分片）"
 	}
-	return playlistURL, true
+	return playlistURL, true, ""
 }
 
 // channelPlayableURL 是单个频道的取址主流程：缓存 → 验证 → 单飞重解析。
@@ -672,12 +677,13 @@ func channelPlayableURL(ch Channel) (string, error) {
 
 	// ① 缓存命中：先真拉一次验证（TTL 只是验证间隔，不是信任有效期）
 	if cached, ok := cacheGet(ch.PID); ok {
-		if playable, ok := probePlaylist(cached); ok {
+		playable, valid, reason := probePlaylist(cached)
+		if valid {
 			cachePut(ch.PID, playable) // 验证通过 → 重置验证间隔
 			log.Printf("[cache] 命中验证通过 %s 耗时=%v", ch.Name, time.Since(start).Round(time.Millisecond))
 			return playable, nil
 		}
-		log.Printf("[cache] 验证失败，失效自愈重解析 %s", ch.Name)
+		log.Printf("[cache] 验证失败，失效自愈重解析 %s（%s）", ch.Name, reason)
 	}
 
 	// ② 未命中或已失效：singleflight 保证同 pid 只打一次上游
@@ -686,9 +692,9 @@ func channelPlayableURL(ch Channel) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		playable, ok := probePlaylist(final)
+		playable, ok, reason := probePlaylist(final)
 		if !ok {
-			return "", fmt.Errorf("最终清单不可用: %s", truncate(final, 80))
+			return "", fmt.Errorf("最终清单不可用（%s）: %s", reason, final)
 		}
 		cachePut(ch.PID, playable)
 		log.Printf("[resolve] 解析成功 %s pid=%s 耗时=%v", ch.Name, ch.PID, time.Since(start).Round(time.Millisecond))
