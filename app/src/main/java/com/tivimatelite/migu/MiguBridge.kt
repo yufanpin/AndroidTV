@@ -20,8 +20,8 @@ object MiguBridge {
         runCatching { Migu.channelCount() > 0 }.getOrDefault(false)
     }
 
-    /** 频道表规模（当前 84），供自检与日志。 */
-    fun channelCount(): Int = Migu.channelCount()
+    /** 频道表规模（当前 84），供自检与日志。gomobile 把 Go int 映射为 Java long，此处收窄。 */
+    fun channelCount(): Int = Migu.channelCount().toInt()
 
     /**
      * 生成全量 m3u 清单。
