@@ -5,7 +5,6 @@ name: migu-lnss CI
 on:
   push:
     branches: [main, master, migu]
-    tags: ["migu-v*"]
     paths:
       - "migu.go"
       - "go.mod"
@@ -67,27 +66,3 @@ jobs:
           name: migu-lnss-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/*
           if-no-files-found: error
-
-  release:
-    name: attach binaries to release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: 上传产物到 Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          ls -lh dist
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" dist/* --title "$TAG" --generate-notes
-          fi

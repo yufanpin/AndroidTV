@@ -450,7 +450,7 @@ gomobile bind -target=android/arm,android/arm64 -androidapi 24 \
 - `migu-lnss-windows-amd64.exe`（便于在 Windows 宿主常驻）
 
 本仓库的约定是**不在本地编译这个服务**，避免为了一个旁路工具在各台机器上装 Go 工具链。
-需要发版时打 tag（`migu-v*`），CI 会把三个二进制挂到 Release。
+本分支**不自动发 Release**：二进制与 APK 都从 Actions 的 Artifacts 下载（各 run 保留 90 天）。
 
 ### 运行
 
