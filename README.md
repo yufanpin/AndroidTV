@@ -1,7 +1,12 @@
-# TiviMateLite
+# MiguTV（migu 分支）
 
 Android TV IPTV 播放器，面向晶晨 S905L3（2GB RAM、Android 9）等低端机顶盒。
 像素级致敬 TiviMate 的操作体验，目标常驻内存 ≤60MB、秒切台、不掉帧。
+
+> **分支定位**：`migu` 分支 = 内置咪咕解析内核的发行版，应用名 **MiguTV**，
+> 包名 `com.tivimatelite.migu`（可与 main 分支 `com.tivimatelite`、`.ysp` 同机并存）。
+> 打开即出 84 台咪咕直播，**不需要任何外部服务、不需要填 IP**——解析内核以 gomobile AAR
+> 形式打进 APK，在应用进程内运行。详见文末《附：migu-lnss》。
 
 > **播放内核：IJKPlayer**（debugly/ijkplayer k0.8.9 预编译 AAR，OpenGL ES 渲染后端，
 > 自带 `armeabi-v7a` / `arm64-v8a` 原生库）。不依赖 Vulkan，可在无 Vulkan 驱动的设备
@@ -25,7 +30,10 @@ Android TV IPTV 播放器，面向晶晨 S905L3（2GB RAM、Android 9）等低�
 | 换台浮层 | 换台/输号时左下角显示补零序号 + 台名 + `共 N 个频道 · 线路 x/y`，2.4s 自动淡出；数字输入预览用琥珀色强调条，并即时提示"无此频道" |
 | 音频增益（Web 可调） | Web 后台滑块调增益（1.00–3.00 倍，默认 1.60）：avfilter `volume + alimiter` 抬响度且不削波；保存即重播当前频道生效并持久化到 `audio_prefs` |
 | 解码模式可切换 | Web 后台「硬解优先 / 仅软解」两档，落盘 `decoder_prefs`，切换即重播当前频道生效。只做两档：IJK 的 `mediacodec=1` 只是"允许硬解"，不支持时内部必回退软解，外部无法强制 |
-| Web 后台 | NanoHTTPD（端口 5221）：切换内置/自定义源、增删源、粘贴源、音频增益、解码模式、开机自启开关、实时日志 |
+| 内置咪咕源 | 首次启动自动播种 `migu-local://builtin` 进程内源，解析由内嵌 Go 内核（AAR）完成，装完即用、换机零配置 |
+| 频道存活面板 | Web 后台展示 84 台的存活状态（绿/红/灰点 + 耗时 + 失败原因 + 检查时间），可一键重检 |
+| 内核日志 | 后台可直接回看内嵌内核最近 80 行日志，排障不必连 ADB |
+| Web 后台 | NanoHTTPD（端口 5221）：切换内置/自定义源、增删源、粘贴源、音频增益、解码模式、开机自启开关、实时日志、咪咕存活状态 |
 | 文件日志持久化 | 写入 `cacheDir/tivimate_diag.txt`（512KB 上限），含未捕获异常处理器，ADB 断开后仍可拉取 |
 | 内存日志 | `AppLogStore` 环形缓冲 500 行，供 Web 后台实时查看 |
 | 网速悬浮层 | 每秒刷新实时下行速率 |
@@ -40,41 +48,48 @@ Android TV IPTV 播放器，面向晶晨 S905L3（2GB RAM、Android 9）等低�
 
 1. 把项目推送到 GitHub 仓库。
 2. 打开仓库 `Actions` → 自动触发 `Android CI`。
-3. 等待任务完成后下载 `TiviMateLite-debug-apk` artifact。
+3. 等待任务完成后下载 `TiviMateLite-debug-apk` artifact（名称保留，避免打断既有下载脚本）。
 4. 解压得到 `app-debug.apk`。
 
-CI 配置（`.github/workflows/android.yml`）：JDK 17 + Gradle 8.10.2 + Android SDK platform 35 / build-tools 35.0.0。
-推送 `main` / `master` 或手动触发；构建 debug APK 并运行单元测试。
+CI 是两个作业串行（`android.yml`）：
 
-本地构建（需 JDK 17）：
+1. **migu-aar**：`gomobile bind` 把 `migu.go` 编成 `app/libs/migu.aar`（Go + NDK 26.1）；
+2. **debug-apk**：下载该 AAR 后 `assembleDebug` + 单元测试。
+
+推送 `main`/`master`/`migu` 或手动 `workflow_dispatch` 触发。
+
+**本地构建前置**：必须先自行生成 AAR，否则 Kotlin 找不到 `com.tivimatelite.migu.Migu`：
 
 ```bash
+go get golang.org/x/mobile/cmd/gobind@latest
+go install golang.org/x/mobile/cmd/gomobile@latest
+gomobile bind -target=android/arm,android/arm64 -androidapi 24 \
+  -javapkg=com.tivimatelite -o app/libs/migu.aar .
 gradle assembleDebug --no-daemon --stacktrace
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### 准备直播源
+### 直播源
 
-默认从 asset 读取：
+默认走**进程内咪咕源**（`migu-local://builtin`）：不联网取清单，直接由内嵌 Go 内核生成，
+84 台全自动，装完即可播。首次启动播种一次，之后在 Web 后台可随意增删改。
 
-```text
-app/src/main/assets/channels.m3u
-```
+需要接外部源时有三条路：
 
-也可改为远程源（`app/build.gradle.kts`）：
+| 方式 | 做法 | 适用 |
+|---|---|---|
+| 内嵌内核（默认） | 无 | 只想看咪咕，不想维护任何服务 |
+| 独立 migu-lnss 服务 | 构建时 `-PmiguListUrl=http://<ip>:5560/list?token=...` | 多台设备共用一个解析器 |
+| 任意 M3U | Web 后台「添加源 → 远程地址」 | 自备源、朋友的源 |
 
-```kotlin
-buildConfigField("String", "PLAYLIST_URL", "\"http://your-server/channels.m3u\"")
-```
+启动时的源加载优先级（`RemotePlaylistRepository.buildCandidateUrls()`）：
 
-启动时的源加载优先级（见 `RemotePlaylistRepository.buildCandidateUrls()`）：
-
-1. `BuildConfig.PLAYLIST_URL`（若已配置）
-2. 本机 Web 后台候选：`http://<ip>:5221/channels.m3u`、`http://<ip>:5221/playlist`
-   （随后回退 `127.0.0.1` 的同一路径）——后台会按"内置 / 自定义源"模式返回生效播放列表
+1. `BuildConfig.PLAYLIST_URL`（默认空，一般不用）
+2. 本机 Web 后台候选：`http://<ip>:5221/channels.m3u`、`/playlist`（随后回退 `127.0.0.1`）
+   —— 后台按「内置 / 自定义源」模式返回生效清单，内嵌内核就在这里被调用
 3. asset 兜底：`app/src/main/assets/channels.m3u`
 
-示例：
+示例（任意 M3U 源格式）：
 
 ```m3u
 #EXTM3U
@@ -83,10 +98,6 @@ http://example.com/live/cctv1.m3u8
 ```
 
 > 同名频道会合并为一个"频道组"，其下多个 URL 即为可切换的"线路"。
-
-> 想用咪咕官方源（央视/卫视/地方/轮播共 84 台）时，不必手工维护地址：仓库根目录附带独立的
-> `migu-lnss` 订阅解析服务，它把咪咕解析成标准 m3u，再按下面的"Web 后台"流程作为远程源自填即可，
-> 详见文末《附：migu-lnss（咪咕直播订阅解析服务）》。
 
 ### 安装到机顶盒
 
@@ -155,6 +166,13 @@ ReadyStallWatch
   └─ 心跳（每 10s）
 
 LocalAdminServer / LocalAdminServerManager （NanoHTTPD, 端口 5221）
+  ├─ `/channels.m3u`：生效清单（可能来自内嵌内核或自定义源）
+  ├─ `/migu.m3u`：内嵌内核直出，供局域网其它播放器订阅
+  └─ `/api/migu/{status,logs,refresh}`：存活状态 / 内核日志 / 强制重检
+
+MiguBridge（com.tivimatelite.migu）
+  └─ 直接调用 app/libs/migu.aar 中的 Go 内核（`package migu`，见 migu.go）
+     解析全程在本进程内：签名 → playurl → 302 跟链 → 校验 → 缓存
   └─ Web 后台 + `/channels.m3u` 供本机回环拉取
 
 FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形缓冲）
@@ -177,7 +195,8 @@ FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形
 | `input/InputHandler.kt` | 数字选台缓冲（防抖 900ms）与悬浮层 |
 | `loader/ChannelLoader.kt` | 拉取 + 同名合并为频道组 + 恢复上次选中 |
 | `data/RemotePlaylistRepository.kt` | 远程/本机候选源探测与拉取 |
-| `util/HttpFetcher.kt` | HTTP 拉取工具 |
+| `util/HttpFetcher.kt` | HTTP 拉取工具（读超时可覆盖；本机后台给 30s） |
+| `migu/MiguBridge.kt` | **内嵌 Go 内核的 Kotlin 唯一入口**（buildPlaylist / statusJson / logsText） |
 | `web/LocalAdminServer.kt` | NanoHTTPD Web 后台（端口 5221）：路由 + 状态快照，页面在 `assets/web/` |
 | `assets/web/` | 后台前端：`index.html` / `logs.html` / `admin.css` / `app.js` / `logs.js` |
 | `web/LocalAdminServerManager.kt` | 后台生命周期与候选 URL |
@@ -218,6 +237,9 @@ FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形
 ---
 
 ## 调试命令
+
+> 应用名已改为 MiguTV，但 **logcat tag 仍沿用 `TiviMateLite`**（历史调试脚本与文档通用，
+> 改 tag 会让既有 findstr/grep 命令全部失效）。内嵌 Go 内核的日志在 **`GoLog`** tag 下。
 
 ### 基础检查
 
@@ -334,6 +356,11 @@ adb uninstall com.tivimatelite
 
 ## 已知问题
 
+- **CI 每次 run 生成新的 debug keystore**：不同 run 的 APK 签名不同，`adb install -r` 会报
+  `signatures do not match`，只能卸载重装（应用配置清空）。要让升级可覆盖，需在仓库固定 keystore
+  并配置 `signingConfigs`。
+- **咪咕频道水位随上游波动（81~83/84）**：`CCTV中学生` 长期死台；`广东卫视`、`海峡卫视`
+  会被上游阶段性限流。判据：同一时刻 PC 端服务与 app 内嵌解出的台数一致即属上游状态。
 - **HEVC 4K 硬解不稳定**（部分设备的 MediaCodec 实例异常）：表现为**有声音、无画面**或画面卡住，
   logcat 持续刷 `SDL_AMediaCodecJava_dequeueOutputBuffer: Exception`，而 IJK 仍报 READY、`isPlaying` 为 true，
   看门狗按状态判断不到。规避：Web 后台把**解码模式**切到「仅软解」后同一路流即可正常出画。
