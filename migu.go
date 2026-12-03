@@ -740,8 +740,7 @@ func validatePlaylistBody(body string, status int, playlistURL string) (string, 
 	return playlistURL, true, ""
 }
 
-// channelPlayableURL 是单个频道的取址主流程：缓存 → 验证 → 单飞重解析。
-// channelPlayableURL 是带状态记录的取址入口：结果会写进存活状态表，供后台展示。
+// channelPlayableURL 是带状态记录的取址入口：外层计时并写入存活状态表，供后台展示。
 func channelPlayableURL(id string, ch Channel) (string, error) {
 	start := time.Now()
 	u, err := resolveChannelPlayable(ch)
@@ -749,8 +748,8 @@ func channelPlayableURL(id string, ch Channel) (string, error) {
 	return u, err
 }
 
+// resolveChannelPlayable 是单台取址主流程：缓存 → 验证 → 单飞重解析。
 func resolveChannelPlayable(ch Channel) (string, error) {
-	start := time.Now()
 	start := time.Now()
 
 	// ① 缓存命中：先真拉一次验证（TTL 只是验证间隔，不是信任有效期）
