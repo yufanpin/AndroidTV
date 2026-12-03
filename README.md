@@ -84,6 +84,10 @@ http://example.com/live/cctv1.m3u8
 
 > 同名频道会合并为一个"频道组"，其下多个 URL 即为可切换的"线路"。
 
+> 想用咪咕官方源（央视/卫视/地方/轮播共 84 台）时，不必手工维护地址：仓库根目录附带独立的
+> `migu-lnss` 订阅解析服务，它把咪咕解析成标准 m3u，再按下面的"Web 后台"流程作为远程源自填即可，
+> 详见文末《附：migu-lnss（咪咕直播订阅解析服务）》。
+
 ### 安装到机顶盒
 
 ```bash
@@ -346,3 +350,117 @@ adb uninstall com.tivimatelite
 - `AGENTS.md` 为面向 AI/开发者的精简指南
 - **PowerShell 中 `$pid` 为只读自动变量**，不可赋值，改用 `$currentProcId` 等
 - 修改 `app/build.gradle.kts` 中的 `PLAYLIST_URL` 切换远程直播源
+- 根目录的 `main.go` / `go.mod` **不属于 Android 应用**，是独立服务 `migu-lnss` 的源码，
+  不参与 APK 构建、不进 `app/` 模块；改它不影响 Android 端，反之亦然
+- 该服务由 `.github/workflows/migu-lnss.yml` 独立编译与发布，与 `android.yml` 路径过滤互不重叠
+
+---
+
+## 附：migu-lnss（咪咕直播订阅解析服务）
+
+> **标注**：本节描述的 `main.go`、`go.mod`、`.github/workflows/migu-lnss.yml` 是**仓库内的独立服务**，
+> 与 TiviMateLite 应用**没有代码耦合**——它不参与 Gradle 构建，不打包进 APK，不占用应用进程。
+> 删掉这三个文件，Android 端一切照旧；保留它们，是为了有一个开箱可用的咪咕订阅源。
+
+### 它做什么
+
+把咪咕视频的 84 个直播频道（央视 26 / 卫视 21 / 地方 31 / 轮播 6）解析成标准 m3u 清单。
+**只产出清单，不播放、不转码、不代理分片**：
+
+```
+播放器 ──HTTP GET /list──> migu-lnss ──签名请求 + 302 跟链 + 拉 m3u8──> 咪咕 CDN
+                              └── 返回 m3u（每台一条直连 CDN 地址）
+```
+
+分片直连咪咕 CDN，本服务不在播放链路上，故播放稳定性和它无关。
+
+### 文件与分区
+
+| 文件 | 说明 |
+|---|---|
+| `main.go` | 单文件 9 分区：1 配置 / 2 频道表 / 3 签名 / 4 ddCalcu / 5 解析 / 6 m3u8 工具 / 7 缓存 / 8 并发构建 / 9 HTTP |
+| `go.mod` | `module migu-lnss`，go 1.21，**零第三方依赖**（仅标准库 + 内嵌 `time/tzdata`） |
+| `.github/workflows/migu-lnss.yml` | 独立 CI：`go vet` + 交叉编译 + 产物上传 + tag 发布 |
+
+改签名算法只看分区 3，增删频道只看分区 2，调端口/并发/超时只看分区 1。
+
+### 构建（一律走 CI，本地无需 Go 环境）
+
+推送涉及 `main.go` / `go.mod` 的改动即触发，产物在 Actions → Artifacts：
+
+- `migu-lnss-linux-amd64`
+- `migu-lnss-linux-arm64`
+- `migu-lnss-windows-amd64.exe`（便于在 Windows 宿主常驻）
+
+本仓库的约定是**不在本地编译这个服务**，避免为了一个旁路工具在各台机器上装 Go 工具链。
+需要发版时打 tag（`migu-v*`），CI 会把三个二进制挂到 Release。
+
+### 运行
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `MIGU_TOKEN` | `migu-lnss-placeholder-token` | `/list` 门禁 token，**必须自己设置**；源码不硬编码真实 token |
+| `MIGU_ADDR` | `:5560` | 监听地址（**不用 5220**，避免与 Web 后台端口冲突） |
+| `MIGU_REFRESH` | 开 | 每小时后台预热刷新全部频道，`0/false/off/no` 关闭 |
+
+```bash
+set MIGU_TOKEN=你的私有token
+migu-lnss-windows-amd64.exe
+# [boot] migu-lnss 启动 addr=:5560 频道=84 并发=12 验证间隔=900s 后台刷新=true
+```
+
+### 接口
+
+| 请求 | 说明 |
+|---|---|
+| `GET /list?token=…` | 84 台完整清单（`application/vnd.apple.mpegurl`、`no-store`、允许跨域） |
+| `GET /list?token=…&id=5` | 单台清单，用于逐个排障 |
+| `GET /healthz` | `200 ok`，不触发任何上游请求 |
+
+token 也支持 `X-Migu-Token` 与 `Authorization: Bearer`。状态码：403 token 不符 / 404 频道不存在 /
+405 非 GET/HEAD / 502 上游整体不可用（响应体带简要原因）。
+
+### 缓存语义：验证间隔 ≠ 信任有效期
+
+咪咕流地址带时间戳签名，CDN 侧到期即 403，**本地缓存无法让它继续可播**。因此：
+
+1. 900s 只是"允许复用"的最短间隔，命中后仍会**真拉一次**校验（master 清单取最高码率变体，
+   媒体清单至少有一个分片），通过才复用；
+2. 校验失败立即丢弃并重新签名解析（**失效自愈**），端侧无感；
+3. 同 pid 并发请求由手写 singleflight 收敛为一次上游调用，避免失效瞬间被轮询打爆；
+4. 每小时后台预热一遍，让端侧常态命中热缓存。
+
+### 接入本应用（Web 后台填订阅）
+
+后台地址 `http://<设备IP>:5220/`（或 `adb forward tcp:5220 tcp:5220` 后 `http://127.0.0.1:5220/`）：
+
+1. 「添加源」→「远程地址」，**源名称**随意（如 `咪咕直播`），**M3U 地址**填
+   `http://<服务地址>:5560/list?token=<MIGU_TOKEN>`；
+2. 保存后在「自定义源」列表点该行圆点启用 —— 即 `POST /source/select`，同时把模式切到自定义；
+3. 应用侧 `ReadyStallWatch` 检测到节目单指纹变化，自动重载并重播当前频道，**不需要重启应用**。
+
+等价命令行（`Accept: application/json` 时返回 JSON，否则 302 回首页）：
+
+```bash
+curl -s -X POST "http://127.0.0.1:5220/source/add" \
+  -H "Accept: application/json" \
+  --data-urlencode "name=咪咕直播" \
+  --data-urlencode "url=http://192.168.1.10:5560/list?token=你的私有token"
+# → {"ok":true,"id":"<uuid>"}，再用该 id 调 /source/select
+```
+
+**已知约束**：应用侧 `HttpFetcher` 的连接超时 3.5s、读取超时 7s，而 `/list` 首刷需并发解析 84 台
+（冷缓存最坏可达数秒）。若超过 7s，`PlaylistStore` 会**静默回退内置源**（日志出现
+`自定义源拉取失败`），表现为"填了没生效"。规避：先手工 `curl` 一次把缓存热起来，或保持
+`MIGU_REFRESH` 开启由后台预热，必要时调大 `HttpFetcher` 的 `READ_TIMEOUT_MS`。
+
+### 与旧 PHP 版的差异
+
+| 项 | `miguPHP/migu_lnss.php` | `migu-lnss` |
+|---|---|---|
+| 输出 | 频道行指向本件 `?id=`，播放时再解析 | 直接给最终 CDN 地址，播放零跳转 |
+| 缓存 | 文件 JSON，900s 内直接信任 | 内存 `sync.Map`，命中仍真拉验证 |
+| 并发 | 逐台串行 | 84 台并发 12 路 |
+| 端侧播放是否打上游 | 是（每次播放都解析） | 否（只有 `/list` 打上游） |
+
+---
