@@ -75,6 +75,7 @@ var (
 	accessToken = envOr("MIGU_TOKEN", placeholderToken) // /list 门禁 token
 	listenAddr  = envOr("MIGU_ADDR", defaultAddr)      // 监听地址，默认 :5560
 	refreshOn   = envBool("MIGU_REFRESH", true)        // 后台每小时预热刷新，默认开
+	debugHTTP   = envBool("MIGU_DEBUG", false)         // MIGU_DEBUG=1：逐跳打印请求 URI 与响应码
 
 	shanghai       *time.Location // 东八区，init 中加载
 	transport      *http.Transport
@@ -104,6 +105,8 @@ func init() {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   connectTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
+		// 排障开关：上游对复用连接偶发返回 400 时，可置 MIGU_NO_KEEPALIVE=1 关掉复用对比验证
+		DisableKeepAlives: envBool("MIGU_NO_KEEPALIVE", false),
 	}
 	clientFollow = &http.Client{Timeout: requestTimeout, Transport: transport}
 	clientNoFollow = &http.Client{
@@ -434,6 +437,7 @@ type httpResult struct {
 
 // doGet 统一出口：带超时、限长、逐行请求头。
 // 所有上游请求都必须走这里，保证超时与连接池策略不被绕过。
+// MIGU_DEBUG=1 时打印每跳的实际请求 URI 与响应码，用于比对上游差异。
 func doGet(c *http.Client, rawURL string, headerLines []string) (*httpResult, error) {
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -444,6 +448,9 @@ func doGet(c *http.Client, rawURL string, headerLines []string) (*httpResult, er
 			req.Header.Set(strings.TrimSpace(k), strings.TrimSpace(v))
 		}
 	}
+	if debugHTTP {
+		log.Printf("[http] -> GET %s", req.URL.String())
+	}
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, err
@@ -453,6 +460,9 @@ func doGet(c *http.Client, rawURL string, headerLines []string) (*httpResult, er
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
 		return nil, err
+	}
+	if debugHTTP {
+		log.Printf("[http] <- %d %s (len=%d)", resp.StatusCode, req.URL.String(), len(body))
 	}
 	return &httpResult{
 		body:     string(body),
