@@ -2,6 +2,7 @@ package com.tivimatelite.web
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.tivimatelite.BuildConfig
 import com.tivimatelite.util.HttpFetcher
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,6 +14,10 @@ object PlaylistStore {
     private const val KEY_SOURCES_JSON = "sources_json"
     private const val KEY_SELECTED_ID = "selected_id"
     private const val KEY_PASTED_CONTENT_JSON = "pasted_content_json"
+    private const val KEY_DEFAULT_SOURCE_SEEDED = "default_source_seeded"
+
+    /** 内置订阅源的显示名，仅在首次播种时使用，之后以用户改名为准。 */
+    private const val DEFAULT_SOURCE_NAME = "咪咕直播"
 
     private const val MODE_BUILTIN = "builtin"
     private const val MODE_CUSTOM = "custom"
@@ -35,6 +40,38 @@ object PlaylistStore {
 
     fun isCustomMode(context: Context): Boolean {
         return getPrefs(context).getString(KEY_MODE, MODE_BUILTIN) == MODE_CUSTOM
+    }
+
+    /**
+     * 首次启动播种内置订阅源：把 `BuildConfig.MIGU_LIST_URL`（构建期可覆盖）登记为一条
+     * 远程自定义源，并立刻选中、切到自定义模式，做到「装完即用」，无需进后台手填地址。
+     *
+     * 三条保护：
+     * 1. 每个安装只播种一次（[KEY_DEFAULT_SOURCE_SEEDED] 落盘为凭）——用户之后在后台删掉它，
+     *    下次启动不会再被塞回来；
+     * 2. 已有自定义源时直接跳过，绝不覆盖用户既有配置；
+     * 3. 地址为空（构建时置空）则只写标记、不播种，等于关闭该特性。
+     *
+     * 纯本地偏好写入，无网络请求，可在主线程调用。
+     */
+    fun seedDefaultSourceIfNeeded(context: Context) {
+        val prefs = getPrefs(context)
+        if (prefs.getBoolean(KEY_DEFAULT_SOURCE_SEEDED, false)) return
+        prefs.edit().putBoolean(KEY_DEFAULT_SOURCE_SEEDED, true).apply()
+
+        val url = BuildConfig.MIGU_LIST_URL.trim()
+        if (url.isEmpty()) return
+        if (getCustomSources(context).isNotEmpty()) return
+
+        val source = CustomSource(
+            id = UUID.randomUUID().toString(),
+            name = DEFAULT_SOURCE_NAME,
+            url = url
+        )
+        saveCustomSources(context, listOf(source))
+        setSelectedSourceId(context, source.id)
+        setMode(context, MODE_CUSTOM)
+        AppLogStore.i("PlaylistStore", "内置默认源已播种: ${source.name} ${source.url}")
     }
 
     /** 新增 URL 型自定义源；地址为空返回 null，供后台向用户回传失败原因。 */

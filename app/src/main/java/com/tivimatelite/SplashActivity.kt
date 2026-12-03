@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.View
 import androidx.appcompat.app.AppCompatActivity
 import com.tivimatelite.databinding.ActivitySplashBinding
+import com.tivimatelite.web.PlaylistStore
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -18,6 +19,8 @@ class SplashActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivitySplashBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // 首次启动播种内置订阅源（只写偏好、不联网，约 0ms）；之后一切以后台配置为准
+        PlaylistStore.seedDefaultSourceIfNeeded(this)
         playSplashAnimation()
         openMainWithDelay()
     }

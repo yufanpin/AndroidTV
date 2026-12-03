@@ -120,6 +120,18 @@ class AdminFeatureSourceTest {
     }
 
     @Test
+    fun playlistStore_seedsBuiltInSourceOnceOnFirstLaunch() {
+        val store = source("src/main/java/com/tivimatelite/web/PlaylistStore.kt")
+        val splash = source("src/main/java/com/tivimatelite/SplashActivity.kt")
+
+        assertTrue(store.contains("fun seedDefaultSourceIfNeeded"))
+        assertTrue(store.contains("KEY_DEFAULT_SOURCE_SEEDED"))
+        assertTrue(store.contains("BuildConfig.MIGU_LIST_URL"))
+        assertTrue(splash.contains("seedDefaultSourceIfNeeded"))
+        assertTrue(source("build.gradle.kts").contains("MIGU_LIST_URL"))
+    }
+
+    @Test
     fun manifest_containsBootReceiverPermissionAndRegistration() {
         val source = File(
             "src/main/AndroidManifest.xml"

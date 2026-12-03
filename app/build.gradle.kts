@@ -3,6 +3,24 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+/**
+ * 内置订阅源地址（咪咕订阅解析服务 migu-lnss）。
+ *
+ * 首次启动时由 `PlaylistStore.seedDefaultSourceIfNeeded()` 写入 Web 后台的「自定义源」并启用，
+ * 用户之后在后台改/删都以后台为准（只播种一次，不会覆盖既有配置）。
+ *
+ * 换部署环境只改这里，或构建时用 `-PmiguListUrl=...` 覆盖：
+ *   模拟器（MuMu / AVD）→ http://10.0.2.2:5560/list?token=...
+ *   局域网机顶盒         → http://<服务器IP>:5560/list?token=...
+ *
+ * token 必须与服务端环境变量 `MIGU_TOKEN` 一致；服务端未设置该变量时用占位 token，
+ * 故这里默认值直接对上占位 token，保证「拉起来就能播」，不做任何真实密钥入库。
+ */
+val miguListUrl: String = (project.findProperty("miguListUrl") as String?)
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: "http://10.0.2.2:5560/list?token=migu-lnss-placeholder-token"
+
 android {
     namespace = "com.tivimatelite"
     compileSdk = 35
@@ -15,6 +33,7 @@ android {
         versionCode = 1
         versionName = "1.0"
         buildConfigField("String", "PLAYLIST_URL", "\"\"")
+        buildConfigField("String", "MIGU_LIST_URL", "\"$miguListUrl\"")
 
         ndk {
             // 同时支持 32 位 ARM（晶晨 S905L3）与 arm64 设备；AAR 两种原生库均提供。

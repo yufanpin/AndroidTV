@@ -430,7 +430,31 @@ token 也支持 `X-Migu-Token` 与 `Authorization: Bearer`。状态码：403 tok
 3. 同 pid 并发请求由手写 singleflight 收敛为一次上游调用，避免失效瞬间被轮询打爆；
 4. 每小时后台预热一遍，让端侧常态命中热缓存。
 
-### 接入本应用（Web 后台填订阅）
+### 接入本应用（已内置默认源）
+
+应用**首次启动会自动播种**一条名为「咪咕直播」的远程自定义源并直接启用，地址取自构建期
+`app/build.gradle.kts` 的 `MIGU_LIST_URL`（顶层 `miguListUrl` 变量，可用 `-PmiguListUrl=...` 覆盖）：
+
+```kotlin
+// app/build.gradle.kts 顶层
+val miguListUrl: String = (project.findProperty("miguListUrl") as String?)
+    ?.trim()?.takeIf { it.isNotEmpty() }
+    ?: "http://10.0.2.2:5560/list?token=migu-lnss-placeholder-token"
+```
+
+| 部署形态 | 该填什么 |
+|---|---|
+| 模拟器（MuMu / AVD） | `http://10.0.2.2:5560/list?token=<MIGU_TOKEN>`（`10.0.2.2` 是宿主别名） |
+| 局域网机顶盒 | `http://<服务器IP>:5560/list?token=<MIGU_TOKEN>` |
+
+播种逻辑的边界（`PlaylistStore.seedDefaultSourceIfNeeded`）：
+
+- **每个安装只播种一次**（`default_source_seeded` 落盘为凭），用户之后在后台删掉不会被塞回来；
+- 已有自定义源时**直接跳过**，绝不覆盖用户既有配置；
+- `MIGU_LIST_URL` 置空则只写标记、不播种，等于关闭该特性；
+- 纯偏好写入、不联网，耗时约 0ms，故放在 `SplashActivity.onCreate` 里同步执行。
+
+之后仍可按老流程在后台手动增删改（下面这段是后台操作的完整说明，播种只是省掉了第一次手填）：
 
 后台地址 `http://<设备IP>:5220/`（或 `adb forward tcp:5220 tcp:5220` 后 `http://127.0.0.1:5220/`）：
 
