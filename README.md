@@ -93,7 +93,7 @@ http://example.com/live/cctv1.m3u8
 ```bash
 adb connect BOX_IP:5555
 adb install -r app-debug.apk
-adb shell monkey -p com.tivimatelite 1
+adb shell monkey -p com.tivimatelite.migu 1   # migu 分支包名带 .migu，可与 main 分支并存
 ```
 
 ---

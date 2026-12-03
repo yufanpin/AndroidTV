@@ -57,7 +57,7 @@ CI 位于 `.github/workflows/android.yml`，推送 main/master、开 PR 或手�
 ```bash
 adb connect <盒子IP>:5555
 adb install -r app-debug.apk
-adb shell monkey -p com.tivimatelite 1
+adb shell monkey -p com.tivimatelite.migu 1  # migu 分支 applicationId 带 .migu 后缀
 ```
 
 **ADB over TCP 会在约 3 分钟无活动后断开**。长测时必须每 5s 发 keepalive：

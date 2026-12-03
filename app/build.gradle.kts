@@ -26,7 +26,10 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.tivimatelite"
+        // 包名与 main 分支区分：main 上是 com.tivimatelite，本分支加 .migu 后缀，
+        // 这样两套 APK 可以在同一台设备/模拟器上共存，不会因签名或包名冲突互相覆盖。
+        // 注意 namespace 保持 com.tivimatelite 不变（源码包路径不动），只改 applicationId。
+        applicationId = "com.tivimatelite.migu"
         // 播放内核（IJKPlayer AAR）minSdk 为 21；S905L3 设备为 Android 9，无碍。
         minSdk = 24
         targetSdk = 28
