@@ -4,22 +4,20 @@ plugins {
 }
 
 /**
- * 内置订阅源地址（咪咕订阅解析服务 migu-lnss）。
+ * 内置订阅源地址（**可选覆盖**）。
  *
- * 首次启动时由 `PlaylistStore.seedDefaultSourceIfNeeded()` 写入 Web 后台的「自定义源」并启用，
- * 用户之后在后台改/删都以后台为准（只播种一次，不会覆盖既有配置）。
+ * 默认留空：app 使用内嵌的 Go 解析内核（`migu-local://builtin`），解析在进程内完成，
+ * 不依赖任何外部服务与 IP，换机器 / 换网络 / 换盒子都不需要改这里。
  *
- * 换部署环境只改这里，或构建时用 `-PmiguListUrl=...` 覆盖：
- *   模拟器（MuMu / AVD）→ http://10.0.2.2:5560/list?token=...
- *   局域网机顶盒         → http://<服务器IP>:5560/list?token=...
- *
- * token 必须与服务端环境变量 `MIGU_TOKEN` 一致；服务端未设置该变量时用占位 token，
- * 故这里默认值直接对上占位 token，保证「拉起来就能播」，不做任何真实密钥入库。
+ * 只有在"想接独立部署的 migu-lnss 服务"时才填，例如：
+ *   模拟器 → http://10.0.2.2:5560/list?token=...
+ *   机顶盒 → http://<服务器IP>:5560/list?token=...
+ * 也可以构建时用 `-PmiguListUrl=...` 覆盖而不用改代码。
  */
 val miguListUrl: String = (project.findProperty("miguListUrl") as String?)
     ?.trim()
     ?.takeIf { it.isNotEmpty() }
-    ?: "http://10.0.2.2:5560/list?token=migu-lnss-placeholder-token"
+    ?: ""
 
 android {
     namespace = "com.tivimatelite"
@@ -67,6 +65,10 @@ dependencies {
     // 播放内核：IJKPlayer（debugly/ijkplayer k0.8.9 预编译 AAR，自带 armeabi-v7a/arm64-v8a .so）。
     // 替代 Vulkan-only、在无 Vulkan 设备上无法构造的 FSPlayer。
     implementation(files("libs/ijkplayer-cmake-release.aar"))
+
+    // 咪咕解析内核（Go / gomobile 产物）：由 CI 的 migu-aar 作业先编译再编 APK。
+    // 本地直接跑 gradlew 前需先执行 `gomobile bind -o app/libs/migu.aar .`，否则缺类编译失败。
+    implementation(files("libs/migu.aar"))
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")

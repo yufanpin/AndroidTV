@@ -27,7 +27,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version: "stable"
           cache: true
           cache-dependency-path: go.mod
 
@@ -41,6 +41,9 @@ jobs:
 
       - name: Install gomobile
         run: |
+          # gomobile bind 要求 golang.org/x/mobile 在当前模块的依赖图里，
+          # 故先 go get 注册（只影响 CI 工作区，不提交 go.mod：运行时仍零第三方依赖）
+          go get golang.org/x/mobile/cmd/gobind@latest
           go install golang.org/x/mobile/cmd/gomobile@latest
           go install golang.org/x/mobile/cmd/gobind@latest
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"

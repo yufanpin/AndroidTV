@@ -2,6 +2,7 @@ package com.tivimatelite.web
 
 import android.content.Context
 import com.tivimatelite.BuildConfig
+import com.tivimatelite.migu.MiguBridge
 import com.tivimatelite.player.PlayerManager
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONArray
@@ -72,8 +73,30 @@ class LocalAdminServer(
             "/api/state" -> api(buildState())
             "/logs/raw" -> plain(Response.Status.OK, AppLogStore.dump())
             "/channels.m3u", "/playlist" -> playlistResponse()
+            // 内嵌解析内核直出：不依赖外部服务，可给同一局域网的其它播放器直接订阅
+            "/migu.m3u" -> miguPlaylistResponse()
             "/favicon.ico" -> newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, "")
             else -> plain(Response.Status.NOT_FOUND, "Not found: $uri")
+        }
+    }
+
+    /**
+     * 直出内嵌内核生成的清单。
+     *
+     * 与 `/channels.m3u` 的区别：那条走「生效源」逻辑（可能被自定义源覆盖），本路由永远
+     * 代表内嵌咪咕源本身，供调试与局域网内其它播放器订阅。
+     * 解析是秒级阻塞，跑在 NanoHTTPD 的工作线程上，不影响主线程。
+     */
+    private fun miguPlaylistResponse(): Response {
+        return runCatching {
+            val body = MiguBridge.buildPlaylist()
+            val response = newFixedLengthResponse(Response.Status.OK, "application/x-mpegURL", body)
+            response.addHeader("X-Playlist-Source", "migu-embedded")
+            response.addHeader("Cache-Control", "no-store")
+            response
+        }.getOrElse { throwable ->
+            AppLogStore.e("AdminServer", "migu playlist failed", throwable)
+            plain(Response.Status.INTERNAL_ERROR, "migu upstream error: ${throwable.message}")
         }
     }
 

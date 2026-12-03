@@ -18,6 +18,9 @@ import kotlinx.coroutines.withContext
 object RemotePlaylistRepository {
     private const val TAG = "RemotePlaylistRepo"
 
+    /** 本机后台读超时：解析内核现场跑，冷态数秒，留足余量。 */
+    private const val LOCAL_ADMIN_READ_TIMEOUT_MS = 30_000
+
     @Volatile
     private var lastProbeInfo = PlaylistProbeInfo(localIp = null)
 
@@ -66,7 +69,9 @@ object RemotePlaylistRepository {
 
     private suspend fun loadFromUrl(url: String): LoadedRemotePlaylist? = withContext(Dispatchers.IO) {
         runCatching {
-            val connection = HttpFetcher.openConnection(url)
+            // 本机后台（/channels.m3u）背后可能是内嵌内核的现场解析，秒级耗时属正常，
+            // 给足 30s；外部源仍用默认 7s，避免坏源拖慢回退。
+            val connection = HttpFetcher.openConnection(url, readTimeoutMs = readTimeoutFor(url))
             val activeSourceLabel = connection.getHeaderField("X-Playlist-Active")
 
             connection.inputStream.use { input ->
@@ -80,6 +85,12 @@ object RemotePlaylistRepository {
             Log.w(TAG, "Remote playlist load failed for $url", it)
             AppLogStore.w(TAG, "Remote playlist load failed for $url", it)
         }.getOrNull()
+    }
+
+    /** 本机后台端口（5220）走长超时；其余外部源沿用默认值。 */
+    private fun readTimeoutFor(url: String): Int {
+        val ownPort = LocalAdminServerManager.getPort()
+        return if (url.contains(":$ownPort")) LOCAL_ADMIN_READ_TIMEOUT_MS else HttpFetcher.READ_TIMEOUT_MS
     }
 
     private fun resolveLocalIpv4Address(): String? {

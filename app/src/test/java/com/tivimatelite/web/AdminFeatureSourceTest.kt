@@ -132,6 +132,25 @@ class AdminFeatureSourceTest {
     }
 
     @Test
+    fun miguKernel_isEmbeddedAndServedLocally() {
+        val store = source("src/main/java/com/tivimatelite/web/PlaylistStore.kt")
+        val server = source("src/main/java/com/tivimatelite/web/LocalAdminServer.kt")
+        val bridge = source("src/main/java/com/tivimatelite/migu/MiguBridge.kt")
+        val splash = source("src/main/java/com/tivimatelite/SplashActivity.kt")
+
+        // 默认源走进程内伪协议，不再依赖外部 IP
+        assertTrue(store.contains("migu-local://"))
+        assertTrue(store.contains("MiguBridge.buildPlaylist"))
+        assertTrue(store.contains("LEGACY_DEFAULT_URL_PREFIX"))
+        // 后台直出 + 外部播放器可订阅
+        assertTrue(server.contains("/migu.m3u"))
+        assertTrue(server.contains("MiguBridge.buildPlaylist"))
+        // 绑定面与预热
+        assertTrue(bridge.contains("Migu.buildPlaylist"))
+        assertTrue(splash.contains("MiguBridge.buildPlaylist"))
+    }
+
+    @Test
     fun manifest_containsBootReceiverPermissionAndRegistration() {
         val source = File(
             "src/main/AndroidManifest.xml"

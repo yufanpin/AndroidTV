@@ -3,6 +3,7 @@ package com.tivimatelite.web
 import android.content.Context
 import android.content.SharedPreferences
 import com.tivimatelite.BuildConfig
+import com.tivimatelite.migu.MiguBridge
 import com.tivimatelite.util.HttpFetcher
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,6 +19,16 @@ object PlaylistStore {
 
     /** 内置订阅源的显示名，仅在首次播种时使用，之后以用户改名为准。 */
     private const val DEFAULT_SOURCE_NAME = "咪咕直播"
+
+    /**
+     * 进程内解析源的伪协议：不经过任何网络与端口，直接调内嵌的 Go 内核生成清单。
+     * 用它当默认源，换机器、换网络、换盒子都不需要改地址。
+     */
+    private const val LOCAL_SOURCE_SCHEME = "migu-local://"
+    private const val LOCAL_SOURCE_URL = LOCAL_SOURCE_SCHEME + "builtin"
+
+    /** 旧版默认源（指向宿主机的 migu-lnss 服务），升级时迁移成本地源。 */
+    private const val LEGACY_DEFAULT_URL_PREFIX = "http://10.0.2.2:5560"
 
     private const val MODE_BUILTIN = "builtin"
     private const val MODE_CUSTOM = "custom"
@@ -43,30 +54,43 @@ object PlaylistStore {
     }
 
     /**
-     * 首次启动播种内置订阅源：把 `BuildConfig.MIGU_LIST_URL`（构建期可覆盖）登记为一条
-     * 远程自定义源，并立刻选中、切到自定义模式，做到「装完即用」，无需进后台手填地址。
+     * 首次启动准备内置订阅源，做到「装完即用」。分两种情况：
+     *
+     * 1. **播种**：没有任何自定义源时，登记一条进程内源（[LOCAL_SOURCE_SCHEME]）并选中。解析由
+     *    内嵌的 Go 内核（gomobile AAR）在同进程完成，不依赖外部服务、不需要填 IP；
+     * 2. **迁移**：旧版本播下过指向宿主机（`10.0.2.2:5560`）的远程源，就地改成本地源，
+     *    避免老用户升级后仍然拉不到东西。
      *
      * 三条保护：
-     * 1. 每个安装只播种一次（[KEY_DEFAULT_SOURCE_SEEDED] 落盘为凭）——用户之后在后台删掉它，
-     *    下次启动不会再被塞回来；
-     * 2. 已有自定义源时直接跳过，绝不覆盖用户既有配置；
-     * 3. 地址为空（构建时置空）则只写标记、不播种，等于关闭该特性。
-     *
-     * 纯本地偏好写入，无网络请求，可在主线程调用。
+     * - 每个安装只执行一次（[KEY_DEFAULT_SOURCE_SEEDED] 落盘为凭），用户删掉后不会被塞回来；
+     * - 已有自定义源时不新增，绝不覆盖用户既有配置；
+     * - `BuildConfig.MIGU_LIST_URL` 非空时优先用它（保留"接外部 migu-lnss 服务"的玩法）。
      */
     fun seedDefaultSourceIfNeeded(context: Context) {
         val prefs = getPrefs(context)
         if (prefs.getBoolean(KEY_DEFAULT_SOURCE_SEEDED, false)) return
         prefs.edit().putBoolean(KEY_DEFAULT_SOURCE_SEEDED, true).apply()
 
-        val url = BuildConfig.MIGU_LIST_URL.trim()
-        if (url.isEmpty()) return
-        if (getCustomSources(context).isNotEmpty()) return
+        val sources = getCustomSources(context).toMutableList()
+        val target = BuildConfig.MIGU_LIST_URL.trim().ifEmpty { LOCAL_SOURCE_URL }
+
+        val legacyIndex = sources.indexOfFirst { it.url.startsWith(LEGACY_DEFAULT_URL_PREFIX) }
+        if (legacyIndex >= 0) {
+            val legacy = sources[legacyIndex]
+            sources[legacyIndex] = legacy.copy(url = target)
+            saveCustomSources(context, sources)
+            setSelectedSourceId(context, legacy.id)
+            setMode(context, MODE_CUSTOM)
+            AppLogStore.i("PlaylistStore", "旧默认源已迁移到内嵌解析: $target")
+            return
+        }
+
+        if (sources.isNotEmpty()) return
 
         val source = CustomSource(
             id = UUID.randomUUID().toString(),
             name = DEFAULT_SOURCE_NAME,
-            url = url
+            url = target
         )
         saveCustomSources(context, listOf(source))
         setSelectedSourceId(context, source.id)
@@ -254,6 +278,12 @@ object PlaylistStore {
     }
 
     private fun loadFromUrl(url: String): String? {
+        // 进程内源：直接调 Go 内核，零网络、零端口依赖
+        if (url.startsWith(LOCAL_SOURCE_SCHEME)) {
+            return runCatching { MiguBridge.buildPlaylist() }
+                .onFailure { AppLogStore.w("PlaylistStore", "内嵌解析失败", it) }
+                .getOrNull()
+        }
         return runCatching {
             val connection = HttpFetcher.openConnection(url)
             connection.inputStream.bufferedReader().use { it.readText() }
