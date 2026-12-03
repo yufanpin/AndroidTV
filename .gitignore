@@ -1,5 +1,7 @@
 *.apk
 *.png
+# 例外：应用资源（图标/启动图）必须入库
+!app/src/main/res/**/*.png
 build/
 .idea/
 *.iml

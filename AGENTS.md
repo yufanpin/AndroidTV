@@ -92,7 +92,7 @@ powershell -c "while(1){sleep 5; adb shell echo alive > $null}"
 | `loader/ChannelLoader.kt` | 拉取 + 同名合并为频道组 + 恢复上次选中 |
 | `data/RemotePlaylistRepository.kt` | 远程/本机候选源探测与拉取 |
 | `util/HttpFetcher.kt` | HTTP 拉取工具 |
-| `web/LocalAdminServer.kt` | NanoHTTPD Web 后台（端口 5220） |
+| `web/LocalAdminServer.kt` | NanoHTTPD Web 后台（端口 5221） |
 | `web/LocalAdminServerManager.kt` | 后台生命周期管理 + 播放列表候选 URL |
 | `web/PlaylistStore.kt` | 直播源管理模式（内置 / 自定义 / 粘贴），含源的增删改查 |
 | `web/BootPrefs.kt` | 开机自启开关 |
@@ -120,7 +120,7 @@ PlayerManager (object)
 
 ### 直播源加载优先级
 1. `BuildConfig.PLAYLIST_URL`（远程 URL，在 `app/build.gradle.kts` 中配置）
-2. `LocalAdminServer` 候选 URL（`http://<ip>:5220/channels.m3u`、`/playlist`，再回退 `127.0.0.1`）
+2. `LocalAdminServer` 候选 URL（`http://<ip>:5221/channels.m3u`、`/playlist`，再回退 `127.0.0.1`）
 3. 回退到本地 `assets/channels.m3u`
 
 ### 监控机制
@@ -197,5 +197,5 @@ adb uninstall com.tivimatelite
 - `TODO_HANDOFF.txt` 是旧交接文件（历史，内容已过时，以本文件与 README 为准）
 - **PowerShell 中 `$pid` 是只读自动变量**，永远不能赋值，用 `$currentProcId` 代替
 - 修改 `app/build.gradle.kts` 中的 `PLAYLIST_URL` 来切换远程直播源
-- Web 后台：`http://<盒子IP>:5220/`（日志实时刷新，2s 轮询）
+- Web 后台：`http://<盒子IP>:5221/`（日志实时刷新，2s 轮询）
 - Web 后台可**编辑**自定义源：`POST /source/detail` 取详情、`POST /source/update` 落盘；源类型（粘贴/远程）不可改

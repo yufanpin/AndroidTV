@@ -148,6 +148,12 @@ class AdminFeatureSourceTest {
         // 绑定面与预热
         assertTrue(bridge.contains("Migu.buildPlaylist"))
         assertTrue(splash.contains("MiguBridge.buildPlaylist"))
+        // 后台可观测：存活状态 / 内核日志 / 强制重检
+        assertTrue(server.contains("/api/migu/status"))
+        assertTrue(server.contains("/api/migu/logs"))
+        assertTrue(server.contains("/api/migu/refresh"))
+        assertTrue(bridge.contains("Migu.statusJSON"))
+        assertTrue(indexHtml.contains("miguList"))
     }
 
     @Test

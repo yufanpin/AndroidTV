@@ -25,7 +25,7 @@ Android TV IPTV 播放器，面向晶晨 S905L3（2GB RAM、Android 9）等低�
 | 换台浮层 | 换台/输号时左下角显示补零序号 + 台名 + `共 N 个频道 · 线路 x/y`，2.4s 自动淡出；数字输入预览用琥珀色强调条，并即时提示"无此频道" |
 | 音频增益（Web 可调） | Web 后台滑块调增益（1.00–3.00 倍，默认 1.60）：avfilter `volume + alimiter` 抬响度且不削波；保存即重播当前频道生效并持久化到 `audio_prefs` |
 | 解码模式可切换 | Web 后台「硬解优先 / 仅软解」两档，落盘 `decoder_prefs`，切换即重播当前频道生效。只做两档：IJK 的 `mediacodec=1` 只是"允许硬解"，不支持时内部必回退软解，外部无法强制 |
-| Web 后台 | NanoHTTPD（端口 5220）：切换内置/自定义源、增删源、粘贴源、音频增益、解码模式、开机自启开关、实时日志 |
+| Web 后台 | NanoHTTPD（端口 5221）：切换内置/自定义源、增删源、粘贴源、音频增益、解码模式、开机自启开关、实时日志 |
 | 文件日志持久化 | 写入 `cacheDir/tivimate_diag.txt`（512KB 上限），含未捕获异常处理器，ADB 断开后仍可拉取 |
 | 内存日志 | `AppLogStore` 环形缓冲 500 行，供 Web 后台实时查看 |
 | 网速悬浮层 | 每秒刷新实时下行速率 |
@@ -70,7 +70,7 @@ buildConfigField("String", "PLAYLIST_URL", "\"http://your-server/channels.m3u\""
 启动时的源加载优先级（见 `RemotePlaylistRepository.buildCandidateUrls()`）：
 
 1. `BuildConfig.PLAYLIST_URL`（若已配置）
-2. 本机 Web 后台候选：`http://<ip>:5220/channels.m3u`、`http://<ip>:5220/playlist`
+2. 本机 Web 后台候选：`http://<ip>:5221/channels.m3u`、`http://<ip>:5221/playlist`
    （随后回退 `127.0.0.1` 的同一路径）——后台会按"内置 / 自定义源"模式返回生效播放列表
 3. asset 兜底：`app/src/main/assets/channels.m3u`
 
@@ -154,7 +154,7 @@ ReadyStallWatch
   ├─ 网速监控（每秒）
   └─ 心跳（每 10s）
 
-LocalAdminServer / LocalAdminServerManager （NanoHTTPD, 端口 5220）
+LocalAdminServer / LocalAdminServerManager （NanoHTTPD, 端口 5221）
   └─ Web 后台 + `/channels.m3u` 供本机回环拉取
 
 FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形缓冲）
@@ -178,7 +178,7 @@ FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形
 | `loader/ChannelLoader.kt` | 拉取 + 同名合并为频道组 + 恢复上次选中 |
 | `data/RemotePlaylistRepository.kt` | 远程/本机候选源探测与拉取 |
 | `util/HttpFetcher.kt` | HTTP 拉取工具 |
-| `web/LocalAdminServer.kt` | NanoHTTPD Web 后台（端口 5220）：路由 + 状态快照，页面在 `assets/web/` |
+| `web/LocalAdminServer.kt` | NanoHTTPD Web 后台（端口 5221）：路由 + 状态快照，页面在 `assets/web/` |
 | `assets/web/` | 后台前端：`index.html` / `logs.html` / `admin.css` / `app.js` / `logs.js` |
 | `web/LocalAdminServerManager.kt` | 后台生命周期与候选 URL |
 | `web/PlaylistStore.kt` | 直播源管理模式（内置 / 自定义 / 粘贴） |
@@ -255,12 +255,12 @@ adb shell cat /data/data/com.tivimatelite/cache/tivimate_diag.txt
 
 ### Web 后台
 
-在浏览器打开 `http://<盒子IP>:5220/`（避免 ADB，直接局域网访问）。
+在浏览器打开 `http://<盒子IP>:5221/`（避免 ADB，直接局域网访问）。
 经 ADB 转发时：
 
 ```bash
-adb forward tcp:5220 tcp:5220
-# 然后访问 http://127.0.0.1:5220/
+adb forward tcp:5221 tcp:5221
+# 然后访问 http://127.0.0.1:5221/
 ```
 
 后台页面与样式脚本已从 Kotlin 字符串抽离到 `app/src/main/assets/web/`，服务端只保留路由与数据：
@@ -273,6 +273,7 @@ adb forward tcp:5220 tcp:5220
 | `POST /mode`、`/source/add`、`/source/add-content`、`/source/select`、`/source/delete`、`/audio/gain`、`/decoder/mode`、`/boot/toggle`、`/logs/clear` | 写操作。带 `Accept: application/json` 时返回 JSON；普通表单提交仍 302 跳转，旧链接与 curl 继续可用 |
 | `POST /source/detail`、`/source/update` | 编辑自定义源：`detail` 回填名称/地址/粘贴内容，`update` 落盘并触发节目单热重载 |
 | `GET /channels.m3u`、`/playlist` | 生效节目单（播放器与本机回环拉取） |
+| `GET /api/migu/status`、`/api/migu/logs`、`POST /api/migu/refresh`、`GET /migu.m3u` | 内嵌咪咕内核：频道存活快照、最近日志、强制重检、清单直出 |
 | `GET /logs/raw` | 内存日志纯文本，日志页每 2s 轮询 |
 
 控制台为深/浅色自适应响应式布局，交互走同源 fetch 无刷新提交；`/api/state` 刻意不触发远程源拉取，
@@ -358,6 +359,9 @@ adb uninstall com.tivimatelite
 
 ## 附：migu-lnss（咪咕直播订阅解析服务）
 
+> 应用图标由 `霓虹渐变播放进度图标.png` 生成：源图四周黑边与圆角外黑区已在生成阶段裁除/透明化，
+> 各密度 `mipmap-*/ic_launcher*.png` 已入库（`.gitignore` 对 `app/src/main/res/**/*.png` 开了例外）。
+
 > **标注**：本节描述的 `main.go`、`go.mod`、`.github/workflows/migu-lnss.yml` 是**仓库内的独立服务**，
 > 与 TiviMateLite 应用**没有代码耦合**——它不参与 Gradle 构建，不打包进 APK，不占用应用进程。
 > 删掉这三个文件，Android 端一切照旧；保留它们，是为了有一个开箱可用的咪咕订阅源。
@@ -426,7 +430,7 @@ gomobile bind -target=android/arm,android/arm64 -androidapi 24 \
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `MIGU_TOKEN` | `migu-lnss-placeholder-token` | `/list` 门禁 token，**必须自己设置**；源码不硬编码真实 token |
-| `MIGU_ADDR` | `:5560` | 监听地址（**不用 5220**，避免与 Web 后台端口冲突） |
+| `MIGU_ADDR` | `:5560` | 监听地址（**不用 5221**，避免与 Web 后台端口冲突） |
 | `MIGU_REFRESH` | 开 | 每小时后台预热刷新全部频道，`0/false/off/no` 关闭 |
 
 ```bash
@@ -482,7 +486,7 @@ val miguListUrl: String = (project.findProperty("miguListUrl") as String?)
 
 之后仍可按老流程在后台手动增删改（下面这段是后台操作的完整说明，播种只是省掉了第一次手填）：
 
-后台地址 `http://<设备IP>:5220/`（或 `adb forward tcp:5220 tcp:5220` 后 `http://127.0.0.1:5220/`）：
+后台地址 `http://<设备IP>:5221/`（或 `adb forward tcp:5221 tcp:5221` 后 `http://127.0.0.1:5221/`）：
 
 1. 「添加源」→「远程地址」，**源名称**随意（如 `咪咕直播`），**M3U 地址**填
    `http://<服务地址>:5560/list?token=<MIGU_TOKEN>`；
@@ -492,7 +496,7 @@ val miguListUrl: String = (project.findProperty("miguListUrl") as String?)
 等价命令行（`Accept: application/json` 时返回 JSON，否则 302 回首页）：
 
 ```bash
-curl -s -X POST "http://127.0.0.1:5220/source/add" \
+curl -s -X POST "http://127.0.0.1:5221/source/add" \
   -H "Accept: application/json" \
   --data-urlencode "name=咪咕直播" \
   --data-urlencode "url=http://192.168.1.10:5560/list?token=你的私有token"

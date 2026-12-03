@@ -87,7 +87,7 @@ object RemotePlaylistRepository {
         }.getOrNull()
     }
 
-    /** 本机后台端口（5220）走长超时；其余外部源沿用默认值。 */
+    /** 本机后台端口（5221）走长超时；其余外部源沿用默认值。 */
     private fun readTimeoutFor(url: String): Int {
         val ownPort = LocalAdminServerManager.getPort()
         return if (url.contains(":$ownPort")) LOCAL_ADMIN_READ_TIMEOUT_MS else HttpFetcher.READ_TIMEOUT_MS

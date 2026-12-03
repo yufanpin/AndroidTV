@@ -104,6 +104,21 @@
       </section>
 
       <section class="card card--wide">
+        <header class="card__head card__head--row">
+          <div>
+            <h2>咪咕频道存活 <span class="count" id="miguCount">—</span></h2>
+            <p>内嵌解析内核最近一次检查结果：绿点可用、红点不可用、灰点未检查。点右侧按钮可立即重跑一轮。</p>
+          </div>
+          <button class="btn" id="miguRefresh" type="button">重新检查</button>
+        </header>
+        <ul class="sources" id="miguList"></ul>
+        <details class="migu-logs">
+          <summary>内核日志（最近 80 行）</summary>
+          <pre class="migu-log" id="miguLog">（暂无日志）</pre>
+        </details>
+      </section>
+
+      <section class="card card--wide">
         <header class="card__head">
           <h2>添加源</h2>
           <p>支持远程 M3U 地址，也支持直接粘贴节目单文本。</p>

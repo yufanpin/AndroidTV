@@ -31,4 +31,10 @@ object MiguBridge {
 
     /** 单台解析（id "1"~"84"），便于后台逐个排障。 */
     fun resolveOne(id: String): String = Migu.resolveOne(id)
+
+    /** 全部频道最近一次解析结果的 JSON 快照，供后台「存活状态」面板渲染。 */
+    fun statusJson(): String = Migu.statusJSON()
+
+    /** 内核最近日志（<=0 取全部），供后台回看。gomobile 的 Go int 映射为 long。 */
+    fun logsText(maxLines: Int): String = Migu.logText(maxLines.toLong())
 }

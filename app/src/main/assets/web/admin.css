@@ -893,3 +893,75 @@ body.is-loading .hero__title::after {
 
   .foot { flex-direction: column; align-items: flex-start; gap: 6px; }
 }
+
+
+/* ---------------------------------------------------- 咪咕频道存活状态 */
+.migu-item {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) minmax(0, 1.2fr) 68px;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.06));
+  font-size: 13px;
+}
+
+.migu-item:last-child { border-bottom: none; }
+
+.migu-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #6b7280;
+}
+
+.migu-item.is-ok .migu-dot { background: #22c55e; }
+.migu-item.is-bad .migu-dot { background: #ef4444; }
+
+.migu-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.migu-meta {
+  color: var(--muted, #9ca3af);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.migu-item.is-bad .migu-meta { color: #f87171; }
+
+.migu-time {
+  color: var(--muted, #9ca3af);
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.migu-logs {
+  margin-top: 10px;
+  border-top: 1px solid var(--line, rgba(255, 255, 255, 0.06));
+  padding-top: 8px;
+}
+
+.migu-logs summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted, #9ca3af);
+}
+
+.migu-log {
+  margin: 8px 0 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

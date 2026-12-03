@@ -46,6 +46,10 @@
     dom.bootToggle = $('bootToggle');
     dom.footInfo = $('footInfo');
     dom.toast = $('toast');
+    dom.miguList = $('miguList');
+    dom.miguCount = $('miguCount');
+    dom.miguLog = $('miguLog');
+    dom.miguRefresh = $('miguRefresh');
   }
 
   /* ------------------------------------------------------------------ 网络 */
@@ -549,6 +553,84 @@
     });
   }
 
+  /* --------------------------------------------------- 咪咕频道存活状态 */
+
+  function fetchMiguStatus() {
+    return fetch('/api/migu/status', { cache: 'no-store' }).then(function (response) {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    });
+  }
+
+  function fetchMiguLogs() {
+    return fetch('/api/migu/logs?n=80', { cache: 'no-store' }).then(function (response) {
+      return response.ok ? response.text() : '';
+    });
+  }
+
+  function renderMigu(list) {
+    if (!dom.miguList) return;
+    while (dom.miguList.firstChild) dom.miguList.removeChild(dom.miguList.firstChild);
+
+    var ok = 0;
+    (list || []).forEach(function (item) {
+      var checked = !!item.checkedAt;
+      if (item.ok) ok++;
+      var li = document.createElement('li');
+      li.className = 'migu-item ' + (item.ok ? 'is-ok' : (checked ? 'is-bad' : 'is-idle'));
+
+      var dot = document.createElement('span');
+      dot.className = 'migu-dot';
+
+      var name = document.createElement('span');
+      name.className = 'migu-name';
+      name.textContent = (item.group ? '[' + item.group + '] ' : '') + item.name;
+
+      var meta = document.createElement('span');
+      meta.className = 'migu-meta';
+      meta.textContent = item.ok
+        ? (item.ms + ' ms')
+        : (checked ? (item.reason || '不可用') : '未检查');
+
+      var time = document.createElement('span');
+      time.className = 'migu-time';
+      time.textContent = checked
+        ? new Date(item.checkedAt * 1000).toLocaleTimeString()
+        : '—';
+
+      li.appendChild(dot);
+      li.appendChild(name);
+      li.appendChild(meta);
+      li.appendChild(time);
+      dom.miguList.appendChild(li);
+    });
+
+    if (dom.miguCount) dom.miguCount.textContent = ok + ' / ' + (list || []).length;
+  }
+
+  function syncMigu() {
+    if (!dom.miguList) return;
+    fetchMiguStatus().then(renderMigu).catch(function () {});
+    fetchMiguLogs().then(function (text) {
+      if (dom.miguLog) dom.miguLog.textContent = text || '（暂无日志）';
+    }).catch(function () {});
+  }
+
+  function bindMigu() {
+    if (!dom.miguRefresh) return;
+    dom.miguRefresh.addEventListener('click', function () {
+      withBusy(dom.miguRefresh, post('/api/migu/refresh', {})).then(function () {
+        syncMigu();
+        return fetchState();
+      }).then(function (next) {
+        state = next;
+        render();
+      }).catch(function (error) {
+        setStatus('offline', error.message || '重新检查失败');
+      });
+    });
+  }
+
   function startPolling() {
     if (pollTimer) return;
     pollTimer = setInterval(function () {
@@ -559,14 +641,19 @@
       }).catch(function () {
         setStatus('offline', '连接中断');
       });
+      syncMigu();
     }, POLL_MS);
   }
 
   function init() {
     cacheDom();
     bindEvents();
+    bindMigu();
     dom.body.classList.add('is-loading');
-    reload().then(startPolling);
+    reload().then(function () {
+      startPolling();
+      syncMigu();
+    });
   }
 
   if (document.readyState === 'loading') {

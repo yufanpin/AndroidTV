@@ -71,6 +71,8 @@ class LocalAdminServer(
             "/", "/index.html" -> page("web/index.html")
             "/logs", "/logs.html" -> page("web/logs.html")
             "/api/state" -> api(buildState())
+            "/api/migu/status" -> rawJson(MiguBridge.statusJson())
+            "/api/migu/logs" -> plain(Response.Status.OK, MiguBridge.logsText(queryInt(session, "n", 80)))
             "/logs/raw" -> plain(Response.Status.OK, AppLogStore.dump())
             "/channels.m3u", "/playlist" -> playlistResponse()
             // 内嵌解析内核直出：不依赖外部服务，可给同一局域网的其它播放器直接订阅
@@ -211,6 +213,15 @@ class LocalAdminServer(
                 }
             }
 
+            "/api/migu/refresh" -> {
+                runCatching { MiguBridge.buildPlaylist() }
+                    .onSuccess { respond(session, JSONObject().put("ok", true)) }
+                    .onFailure { throwable ->
+                        AppLogStore.e("AdminServer", "migu refresh failed", throwable)
+                        reject(session, throwable.message ?: "解析失败")
+                    }
+            }
+
             "/logs/clear" -> {
                 AppLogStore.clear()
                 AppLogStore.i("AdminServer", "日志已清空")
@@ -271,6 +282,18 @@ class LocalAdminServer(
     }
 
     // ------------------------------------------------------------- 工具
+
+    /** 取整数型 query 参数，非法或缺省时回退默认值。 */
+    private fun queryInt(session: IHTTPSession, name: String, fallback: Int): Int {
+        return session.parameters[name]?.firstOrNull()?.trim()?.toIntOrNull() ?: fallback
+    }
+
+    /** 直接吐一段已序列化好的 JSON（状态快照由 Go 内核生成，不再二次包装）。 */
+    private fun rawJson(body: String): Response {
+        val response = newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", body)
+        response.addHeader("Cache-Control", "no-store")
+        return response
+    }
 
     private fun param(session: IHTTPSession, name: String): String {
         return session.parameters[name]?.firstOrNull()?.trim().orEmpty()

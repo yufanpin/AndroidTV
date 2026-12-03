@@ -14,6 +14,7 @@
 package migu
 
 import (
+	"bytes"
 	"crypto/md5"
 	"crypto/subtle"
 	"encoding/hex"
@@ -101,6 +102,9 @@ func init() {
 		loc = time.FixedZone("CST", 8*3600)
 	}
 	shanghai = loc
+
+	// 日志同时进 stderr（Android 为 logcat 的 GoLog）与环形缓冲（供 Web 后台回看）
+	log.SetOutput(io.MultiWriter(os.Stderr, logRingBuf))
 
 	transport = &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
@@ -737,7 +741,16 @@ func validatePlaylistBody(body string, status int, playlistURL string) (string, 
 }
 
 // channelPlayableURL 是单个频道的取址主流程：缓存 → 验证 → 单飞重解析。
-func channelPlayableURL(ch Channel) (string, error) {
+// channelPlayableURL 是带状态记录的取址入口：结果会写进存活状态表，供后台展示。
+func channelPlayableURL(id string, ch Channel) (string, error) {
+	start := time.Now()
+	u, err := resolveChannelPlayable(ch)
+	recordState(id, ch, u, err, time.Since(start).Milliseconds())
+	return u, err
+}
+
+func resolveChannelPlayable(ch Channel) (string, error) {
+	start := time.Now()
 	start := time.Now()
 
 	// ① 缓存命中：先真拉一次验证（TTL 只是验证间隔，不是信任有效期）
@@ -802,7 +815,7 @@ func buildPlaylist() (string, error) {
 			sem <- struct{}{}        // 获取令牌，超出 12 路则排队
 			defer func() { <-sem }() // 归还令牌
 
-			u, err := channelPlayableURL(ch)
+			u, err := channelPlayableURL(id, ch)
 			if err != nil {
 				errs[idx] = err
 				log.Printf("[resolve] 失败 %s pid=%s: %v", ch.Name, ch.PID, err)
@@ -910,7 +923,7 @@ func handleList(w http.ResponseWriter, r *http.Request) {
 			writeText(w, http.StatusNotFound, "404 - 频道不存在，可用 ID: 1-"+strconv.Itoa(len(channels)))
 			return
 		}
-		u, err := channelPlayableURL(ch)
+		u, err := channelPlayableURL(id, ch)
 		if err != nil {
 			log.Printf("[http] 单台解析失败 id=%s %s: %v", id, ch.Name, err)
 			writeText(w, http.StatusBadGateway, "502 Bad Gateway - upstream "+err.Error())
@@ -1003,7 +1016,7 @@ func ResolveOne(id string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("频道不存在: %s", id)
 	}
-	return channelPlayableURL(ch)
+	return channelPlayableURL(id, ch)
 }
 
 // ChannelCount 返回频道表规模（当前 84），供端侧自检与日志。
@@ -1015,3 +1028,117 @@ func SetToken(t string) {
 		accessToken = v
 	}
 }
+
+// ── 11. 存活状态与日志快照（供 Android 后台展示）──
+//
+// 这一分区只为"看得见"服务：Web 后台要能回答两个问题——
+//   1. 每台频道当前是死是活、什么时候检查的、失败原因是什么；
+//   2. 内嵌内核最近打了什么日志。
+// 两者都只占内存、不上报，进程退出即清空。
+
+// channelState 是单台频道的最近一次解析结果。
+type channelState struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Group     string `json:"group"`
+	PID       string `json:"pid"`
+	OK        bool   `json:"ok"`
+	Reason    string `json:"reason"`
+	Ms        int64  `json:"ms"`
+	CheckedAt int64  `json:"checkedAt"` // Unix 秒
+}
+
+var (
+	stateMu       sync.Mutex
+	channelStates = make(map[string]channelState, 96)
+)
+
+// recordState 记录单台解析结果，供状态接口读取。
+func recordState(id string, ch Channel, url string, err error, ms int64) {
+	st := channelState{
+		ID:        id,
+		Name:      ch.Name,
+		Group:     ch.Group,
+		PID:       ch.PID,
+		OK:        err == nil && url != "",
+		Ms:        ms,
+		CheckedAt: time.Now().Unix(),
+	}
+	if err != nil {
+		st.Reason = truncate(err.Error(), 160)
+	}
+	stateMu.Lock()
+	channelStates[id] = st
+	stateMu.Unlock()
+}
+
+// StatusJSON 返回全部频道最近一次解析结果的 JSON 数组（按 ID 数值序，未解析过的置空状态）。
+func StatusJSON() string {
+	stateMu.Lock()
+	list := make([]channelState, 0, len(channelOrder))
+	for _, id := range channelOrder {
+		if st, ok := channelStates[id]; ok {
+			list = append(list, st)
+			continue
+		}
+		ch := channels[id]
+		list = append(list, channelState{ID: id, Name: ch.Name, Group: ch.Group, PID: ch.PID})
+	}
+	stateMu.Unlock()
+
+	out, err := json.Marshal(list)
+	if err != nil {
+		return "[]"
+	}
+	return string(out)
+}
+
+// logRing 是日志环形缓冲：只保留最近 max 行，供 Web 后台回看。
+type logRing struct {
+	mu    sync.Mutex
+	lines []string
+	rest  []byte
+	max   int
+}
+
+func newLogRing(max int) *logRing {
+	return &logRing{max: max, lines: make([]string, 0, max)}
+}
+
+func (r *logRing) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.rest = append(r.rest, p...)
+	for {
+		i := bytes.IndexByte(r.rest, '\n')
+		if i < 0 {
+			break
+		}
+		line := strings.TrimRight(string(r.rest[:i]), "\r")
+		r.lines = append(r.lines, line)
+		r.rest = r.rest[i+1:]
+	}
+	if len(r.lines) > r.max {
+		r.lines = r.lines[len(r.lines)-r.max:]
+	}
+	return len(p), nil
+}
+
+// tail 返回最近 n 行；n <= 0 表示全部。
+func (r *logRing) tail(n int) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n <= 0 || n > len(r.lines) {
+		n = len(r.lines)
+	}
+	if n == 0 {
+		return ""
+	}
+	return strings.Join(r.lines[len(r.lines)-n:], "\n")
+}
+
+var logRingBuf = newLogRing(600)
+
+// LogText 返回内嵌内核最近 maxLines 行日志（<=0 取全部），供 Web 后台展示。
+func LogText(maxLines int) string { return logRingBuf.tail(maxLines) }
