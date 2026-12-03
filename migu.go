@@ -394,23 +394,22 @@ func miguResolve(pid string) (string, error) {
 // 而跟链到终点那一步已经拿到了正文，再打一次纯属自找麻烦。调用方直接拿正文做校验即可，
 // 单台频道因此从 4 次请求降到 3 次。
 func miguResolveChain(pid string) (string, string, error) {
-	apiURL, headers := miguApiUrl(pid)
-
-	res, err := doGet(clientFollow, apiURL, headers)
-	if err != nil {
-		return "", "", fmt.Errorf("playurl 请求失败: %w", err)
-	}
-	if res.status != http.StatusOK {
-		return "", "", fmt.Errorf("playurl 返回 %d", res.status)
-	}
-
-	var payload apiResponse
-	if err := json.Unmarshal([]byte(res.body), &payload); err != nil {
-		return "", "", fmt.Errorf("playurl 响应非 JSON: %w", err)
-	}
-	raw := payload.Body.URLInfo.URL
-	if raw == "" {
-		return "", "", errors.New("playurl 未返回 urlInfo.url（pid 失效或被风控）")
+	// playurl 在突发并发下会限流：返回 200 但 body.urlInfo.url 为空。
+	// 这不是地址失效，等 300~600ms 重新签名再试一次基本就能拿到。
+	var (
+		raw string
+		err error
+	)
+	for attempt := 0; attempt < 2; attempt++ {
+		raw, err = requestPlayURL(pid)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errPlayURLThrottled) || attempt == 1 {
+			return "", "", err
+		}
+		log.Printf("[resolve] pid=%s playurl 空响应（限流），退避重试", pid)
+		time.Sleep(300*time.Millisecond + time.Duration(rand.Intn(300))*time.Millisecond)
 	}
 
 	m := puDataRe.FindStringSubmatch(raw)
@@ -443,6 +442,33 @@ func miguResolveChain(pid string) (string, string, error) {
 		}
 	}
 	return cur, "", nil
+}
+
+// errPlayURLThrottled 表示上游限流（200 但没有 urlInfo.url），可退避重试；
+// 其余错误属于参数/网络问题，重试无意义。
+var errPlayURLThrottled = errors.New("playurl 未返回 urlInfo.url（pid 失效或被风控）")
+
+// requestPlayURL 做一次签名请求并取出 urlInfo.url。
+func requestPlayURL(pid string) (string, error) {
+	apiURL, headers := miguApiUrl(pid)
+
+	res, err := doGet(clientFollow, apiURL, headers)
+	if err != nil {
+		return "", fmt.Errorf("playurl 请求失败: %w", err)
+	}
+	if res.status != http.StatusOK {
+		return "", fmt.Errorf("playurl 返回 %d", res.status)
+	}
+
+	var payload apiResponse
+	if err := json.Unmarshal([]byte(res.body), &payload); err != nil {
+		return "", fmt.Errorf("playurl 响应非 JSON: %w", err)
+	}
+	raw := payload.Body.URLInfo.URL
+	if raw == "" {
+		return "", errPlayURLThrottled
+	}
+	return raw, nil
 }
 
 // httpResult 是一次 GET 的最小信息集，避免把 *http.Response 带出函数（关闭责任混乱）。
