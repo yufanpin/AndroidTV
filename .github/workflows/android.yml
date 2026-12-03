@@ -6,9 +6,6 @@ on:
       - main
       - master
       - migu
-    # 打 tag 即出正式包：migu 分支用 migu-v*，避免与 main 的 v* 抢同名 Release
-    tags:
-      - "migu-v*"
   pull_request:
   workflow_dispatch:
 
@@ -128,42 +125,3 @@ jobs:
           name: TiviMateLite-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-
-  # 打 tag 时把 debug APK 发到 GitHub Release。
-  # 与 migu-lnss.yml 的 release 作业写同一个 tag：谁先创建 Release 都行，
-  # 这里用 view 判断 + create 兜底 + upload --clobber，并发也不打架。
-  release:
-    name: Publish APK to Release
-    needs: debug-apk
-    if: startsWith(github.ref, 'refs/tags/migu-v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-
-    steps:
-      - name: Download APK
-        uses: actions/download-artifact@v4
-        with:
-          name: TiviMateLite-debug-apk
-          path: dist
-
-      - name: Publish to Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          ls -lh dist
-          if [ -f dist/app-debug.apk ]; then
-            mv dist/app-debug.apk "dist/MiguTV-${TAG}.apk"
-          fi
-          gh release view "$TAG" >/dev/null 2>&1 \
-            || gh release create "$TAG" --title "$TAG" --generate-notes --verify-tag \
-            || true
-          gh release upload "$TAG" dist/* --clobber
-          {
-            echo "### 已发布 APK 到 Release `$TAG`"
-            gh release view "$TAG" --json assets -q '.assets[] | "- " + .name + " (" + (.size/1048576|floor|tostring) + " MB)"'
-          } >> "$GITHUB_STEP_SUMMARY"
