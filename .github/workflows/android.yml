@@ -9,8 +9,67 @@ on:
   workflow_dispatch:
 
 jobs:
+  # 先编 gomobile AAR：咪咕解析逻辑以 AAR 形式内嵌进 APK，
+  # 编译 APK 时必须有 app/libs/migu.aar，所以这一步是 APK 的前置依赖。
+  migu-aar:
+    name: Build migu.aar (gomobile)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      NDK_VERSION: "26.1.10909125"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Install NDK
+        run: sdkmanager "ndk;${NDK_VERSION}"
+
+      - name: Install gomobile
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Build AAR
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.NDK_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs
+          gomobile bind \
+            -target=android/arm,android/arm64 \
+            -androidapi 24 \
+            -javapkg=com.tivimatelite \
+            -o app/libs/migu.aar \
+            .
+          ls -lh app/libs/migu.aar
+          unzip -l app/libs/migu.aar | head -20
+
+      - name: Upload AAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: migu-aar
+          path: app/libs/migu.aar
+          if-no-files-found: error
+
   debug-apk:
     name: Build debug APK
+    needs: migu-aar
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -20,6 +79,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Download migu.aar
+        uses: actions/download-artifact@v4
+        with:
+          name: migu-aar
+          path: app/libs
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4

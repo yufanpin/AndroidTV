@@ -7,13 +7,15 @@ on:
     branches: [main, master, migu]
     tags: ["migu-v*"]
     paths:
-      - "main.go"
+      - "migu.go"
       - "go.mod"
+      - "cmd/**"
       - ".github/workflows/migu-lnss.yml"
   pull_request:
     paths:
-      - "main.go"
+      - "migu.go"
       - "go.mod"
+      - "cmd/**"
   workflow_dispatch:
 
 permissions:
@@ -56,7 +58,7 @@ jobs:
           name="migu-lnss-${GOOS}-${GOARCH}"
           if [ "${GOOS}" = "windows" ]; then name="${name}.exe"; fi
           mkdir -p dist
-          go build -trimpath -ldflags "-s -w" -o "dist/${name}" .
+          go build -trimpath -ldflags "-s -w" -o "dist/${name}" ./cmd/migu-lnss
           ls -lh dist
           file "dist/${name}" || true
 

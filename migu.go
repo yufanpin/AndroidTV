@@ -6,7 +6,12 @@
 //
 // 单文件、纯标准库、CGO_ENABLED=0 交叉编译即得无依赖静态二进制。
 // 算法来源：migu_lnss.php（develop202 算法，时间戳双 md5 签名 + puData→ddCalcu）。
-package main
+//
+// 打包形态：本文件是**库包**（package migu），同时供两种调用方式使用——
+//  1. 独立服务：cmd/migu-lnss/main.go 调 Serve()，编出单二进制；
+//  2. Android 内嵌：gomobile bind 编成 migu.aar，Kotlin 直接调 BuildPlaylist()，
+//     从此 app 不再依赖外部进程与 IP 地址。
+package migu
 
 import (
 	"crypto/md5"
@@ -924,7 +929,8 @@ func refreshLoop() {
 	}
 }
 
-func main() {
+// Serve 启动独立 HTTP 服务（CLI 入口调用；Android 内嵌时不使用）。
+func Serve() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/list", handleList)
 	mux.HandleFunc("/healthz", handleHealthz)
@@ -950,5 +956,36 @@ func main() {
 	}
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("[fatal] 监听 %s 失败: %v", listenAddr, err)
+	}
+}
+
+// ── 10. Android 绑定（gomobile）──
+//
+// 这三个函数是 gomobile bind 的绑定面：Android 侧导入 AAR 后由
+// `com.tivimatelite.migu.Migu` 静态方法调用，解析全程在 app 进程内完成，
+// 不再需要外部服务、不再有 IP 地址要配，换机/换网天然零配置。
+//
+// 注意：绑定面只暴露 string/int/error，避免 gomobile 生成不必要的中介类。
+
+// BuildPlaylist 解析全部频道并返回 m3u 文本。
+// 内部带 900s 缓存与单飞，热态约 1~2s、冷态数秒；调用方应在后台线程执行。
+func BuildPlaylist() (string, error) { return buildPlaylist() }
+
+// ResolveOne 解析单个频道 ID（"1"~"84"），返回可直连播放的地址，供端侧单台排障。
+func ResolveOne(id string) (string, error) {
+	ch, ok := channels[id]
+	if !ok {
+		return "", fmt.Errorf("频道不存在: %s", id)
+	}
+	return channelPlayableURL(ch)
+}
+
+// ChannelCount 返回频道表规模（当前 84），供端侧自检与日志。
+func ChannelCount() int { return len(channels) }
+
+// SetToken 覆盖门禁 token；内嵌模式不走 HTTP 门禁，仅为与独立服务保持一致。
+func SetToken(t string) {
+	if v := strings.TrimSpace(t); v != "" {
+		accessToken = v
 	}
 }
