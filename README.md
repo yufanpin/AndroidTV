@@ -362,6 +362,16 @@ adb uninstall com.tivimatelite
 > 与 TiviMateLite 应用**没有代码耦合**——它不参与 Gradle 构建，不打包进 APK，不占用应用进程。
 > 删掉这三个文件，Android 端一切照旧；保留它们，是为了有一个开箱可用的咪咕订阅源。
 
+### 两种形态（同一份 `migu.go`）
+
+| 形态 | 入口 | 说明 |
+|---|---|---|
+| **AAR 内嵌（默认）** | `gomobile bind` → `app/libs/migu.aar` | 解析在 app 进程内完成，**不需要外部服务、不需要 IP**，换机器/换网络零配置 |
+| 独立服务 | `cmd/migu-lnss` → 单二进制 | 部署在服务器/路由器，供多个播放器共用；APK 用 `-PmiguListUrl=` 指过去 |
+
+app 侧默认源是进程内伪协议 `migu-local://builtin`，`PlaylistStore.loadFromUrl` 见到该协议
+直接调 `MiguBridge.buildPlaylist()`（Go 内核），不经过任何 socket。
+
 ### 它做什么
 
 把咪咕视频的 84 个直播频道（央视 26 / 卫视 21 / 地方 31 / 轮播 6）解析成标准 m3u 清单；
@@ -381,13 +391,28 @@ adb uninstall com.tivimatelite
 |---|---|
 | `main.go` | 单文件 9 分区：1 配置 / 2 频道表 / 3 签名 / 4 ddCalcu / 5 解析 / 6 m3u8 工具 / 7 缓存 / 8 并发构建 / 9 HTTP |
 | `go.mod` | `module migu-lnss`，go 1.21，**零第三方依赖**（仅标准库 + 内嵌 `time/tzdata`） |
-| `.github/workflows/migu-lnss.yml` | 独立 CI：`go vet` + 交叉编译 + 产物上传 + tag 发布 |
+| `.github/workflows/migu-lnss.yml` | 独立服务 CI：`go vet` + 交叉编译 + 产物上传 + tag 发布 |
+| `cmd/migu-lnss/main.go` | CLI 入口，仅调 `Serve()`；`package main` 无法被 gomobile 绑定，故逻辑在库包里 |
+| `migu.go` 末尾「分区 10」 | Android 绑定面：`BuildPlaylist` / `ResolveOne` / `ChannelCount` / `SetToken` |
 
 改签名算法只看分区 3，增删频道只看分区 2，调端口/并发/超时只看分区 1。
 
-### 构建（一律走 CI，本地无需 Go 环境）
+### 构建（两段式：先 AAR，后 APK）
 
-推送涉及 `main.go` / `go.mod` 的改动即触发，产物在 Actions → Artifacts：
+APK 依赖内嵌内核，所以 `android.yml` 拆成两个作业：`migu-aar`（gomobile 编 AAR）→
+`debug-apk`（下载 AAR 到 `app/libs/` 再 assembleDebug）。
+
+**本地构建前置**：先手动生成 `app/libs/migu.aar`（需要 Go + gomobile + NDK），否则
+Kotlin 侧找不到 `com.tivimatelite.migu.Migu` 会编译失败：
+
+```bash
+go get golang.org/x/mobile/cmd/gobind@latest
+go install golang.org/x/mobile/cmd/gomobile@latest
+gomobile bind -target=android/arm,android/arm64 -androidapi 24 \
+  -javapkg=com.tivimatelite -o app/libs/migu.aar .
+```
+
+独立服务（`migu-lnss.yml`）的产物在 Actions → Artifacts：
 
 - `migu-lnss-linux-amd64`
 - `migu-lnss-linux-arm64`
@@ -492,8 +517,10 @@ curl -s -X POST "http://127.0.0.1:5220/source/add" \
    跟链终点已经拿到清单正文，校验直接复用（`miguResolveChain` + `validatePlaylistBody`），
    单台请求数 4 → 3，也顺带绕开上面的连接复用陷阱。
 
-3. **频道水位是 83/84，不是代码缺台。**
-   `CCTV中学生`（pid `708869532`）上游 `playurl` 已不返回地址（死台），其余 83 台正常。
+3. **频道水位 81~83 随上游波动，不是代码缺台。**
+   `CCTV中学生`（`708869532`）长期是死台；`广东卫视`（`608831231`）、`海峡卫视`（`849119120`）
+   会阶段性地被上游限流/下架。判据：**同一时刻 PC 端服务与 app 内嵌解出的台数完全一致**，
+   说明是上游状态而非实现差异。`playurl` 返回 200 但无 `urlInfo.url` 时已加一次退避重试。
 
 ### 实测结论（MuMu + Windows 宿主）
 

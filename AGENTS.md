@@ -35,6 +35,10 @@ app/build/outputs/apk/debug/app-debug.apk
 CI 位于 `.github/workflows/android.yml`，推送 main/master、开 PR 或手动触发，构建 debug APK 并跑单元测试
 （CI 命令带 `--info`）。
 
+**咪咕内核（AAR）**：解析逻辑在根目录 `migu.go`（`package migu`），经 `gomobile bind`
+编成 `app/libs/migu.aar` 供 Kotlin 调 `com.tivimatelite.migu.Migu`。CI 里由 `migu-aar`
+作业产出；**本地编译 APK 前必须先自行生成该 AAR**，否则缺类编译失败。
+
 **构建约束**：
 - AGP 8.7.3 + Kotlin 2.0.21 + Gradle 8.10.2（wrapper 与 CI 一致，勿随意升级）
 - compileSdk = 35, targetSdk = 28（Android 9）, minSdk = 24
