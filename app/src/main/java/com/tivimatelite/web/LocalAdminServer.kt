@@ -214,12 +214,14 @@ class LocalAdminServer(
             }
 
             "/api/migu/refresh" -> {
-                runCatching { MiguBridge.buildPlaylist() }
-                    .onSuccess { respond(session, JSONObject().put("ok", true)) }
-                    .onFailure { throwable ->
-                        AppLogStore.e("AdminServer", "migu refresh failed", throwable)
-                        reject(session, throwable.message ?: "解析失败")
-                    }
+                val result = runCatching { MiguBridge.buildPlaylist() }
+                val failure = result.exceptionOrNull()
+                if (failure == null) {
+                    respond(session, JSONObject().put("ok", true))
+                } else {
+                    AppLogStore.e("AdminServer", "migu refresh failed", failure)
+                    reject(session, failure.message ?: "解析失败")
+                }
             }
 
             "/logs/clear" -> {
