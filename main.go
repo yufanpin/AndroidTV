@@ -45,7 +45,8 @@ const (
 	// miguUA 跟 302 时必须伪装成咪咕客户端 UA，否则可能被拒
 	miguUA = "MiguVideo/6.2.30"
 
-	playurlAPI = "https://play.miguvideo.com/playurl/v1/play/playurl"
+	playurlAPI  = "https://play.miguvideo.com/playurl/v1/play/playurl"
+	playurlHost = "play.miguvideo.com"
 
 	// cacheTTL 是"验证间隔"，不是"信任有效期"：
 	// 流地址带时间戳签名，到期后 CDN 直接 403；因此命中缓存后仍会真拉一次做验证，
@@ -378,28 +379,38 @@ type apiResponse struct {
 // 之所以手动跟 302 而不用 http.Client 自动跳转：需要看到每一跳的 Location 才能判断
 // "以 http://bofang 开头" 这类中间态，自动跳转会把这些信息全部吞掉。
 func miguResolve(pid string) (string, error) {
+	final, _, err := miguResolveChain(pid)
+	return final, err
+}
+
+// miguResolveChain 是 miguResolve 的内部实现，额外把终点清单正文带出来。
+//
+// 为什么要带正文：上游 CDN 对「同一地址的立即重复请求」不稳定（实测复用连接上第二次必 400），
+// 而跟链到终点那一步已经拿到了正文，再打一次纯属自找麻烦。调用方直接拿正文做校验即可，
+// 单台频道因此从 4 次请求降到 3 次。
+func miguResolveChain(pid string) (string, string, error) {
 	apiURL, headers := miguApiUrl(pid)
 
 	res, err := doGet(clientFollow, apiURL, headers)
 	if err != nil {
-		return "", fmt.Errorf("playurl 请求失败: %w", err)
+		return "", "", fmt.Errorf("playurl 请求失败: %w", err)
 	}
 	if res.status != http.StatusOK {
-		return "", fmt.Errorf("playurl 返回 %d", res.status)
+		return "", "", fmt.Errorf("playurl 返回 %d", res.status)
 	}
 
 	var payload apiResponse
 	if err := json.Unmarshal([]byte(res.body), &payload); err != nil {
-		return "", fmt.Errorf("playurl 响应非 JSON: %w", err)
+		return "", "", fmt.Errorf("playurl 响应非 JSON: %w", err)
 	}
 	raw := payload.Body.URLInfo.URL
 	if raw == "" {
-		return "", errors.New("playurl 未返回 urlInfo.url（pid 失效或被风控）")
+		return "", "", errors.New("playurl 未返回 urlInfo.url（pid 失效或被风控）")
 	}
 
 	m := puDataRe.FindStringSubmatch(raw)
 	if len(m) < 2 {
-		return "", errors.New("播放地址缺少 puData 参数")
+		return "", "", errors.New("播放地址缺少 puData 参数")
 	}
 	// ddCalcu 追加在 uuid 之后，顺序不可调换（服务端按固定位置截取校验）
 	cur := raw + "&ddCalcu=" + ddCalcu(m[1], pid) + "&sv=10004&ct=android"
@@ -408,24 +419,25 @@ func miguResolve(pid string) (string, error) {
 	for hop := 0; hop < maxRedirectHops; hop++ {
 		r, err := doGet(clientNoFollow, cur, ua)
 		if err != nil {
-			return "", fmt.Errorf("第 %d 跳请求失败: %w", hop+1, err)
+			return "", "", fmt.Errorf("第 %d 跳请求失败: %w", hop+1, err)
 		}
 		switch {
 		case r.status >= 300 && r.status < 400:
 			loc := r.location
-			// Location 为空或以 http://bofang 开头：已是可播的中间地址，就此停下
+			// Location 为空或以 http://bofang 开头：已是可播的中间地址，就此停下。
+			// 这一跳拿到的是 302 页面而非清单，正文不能当清单用，交给调用方重新探。
 			if loc == "" || strings.HasPrefix(loc, "http://bofang") {
-				return cur, nil
+				return cur, "", nil
 			}
 			cur = resolveURL(cur, loc)
 		case r.status >= 200 && r.status < 300:
-			// 该地址本身即 m3u8，交给 probePlaylist 做最终复核
-			return cur, nil
+			// 该地址本身即清单，正文一并带出供校验
+			return cur, r.body, nil
 		default:
-			return "", fmt.Errorf("第 %d 跳返回 %d", hop+1, r.status)
+			return "", "", fmt.Errorf("第 %d 跳返回 %d", hop+1, r.status)
 		}
 	}
-	return cur, nil
+	return cur, "", nil
 }
 
 // httpResult 是一次 GET 的最小信息集，避免把 *http.Response 带出函数（关闭责任混乱）。
@@ -442,6 +454,13 @@ func doGet(c *http.Client, rawURL string, headerLines []string) (*httpResult, er
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
+	}
+	// 实测结论：咪咕 CDN（hlsz/gslb 系列）对「复用 keep-alive 连接上的后续请求」会回 400，
+	// 而同一 URL 走全新连接必定 200（curl/裸 socket 均验证过）。
+	// 因此除 playurl 接口外一律 Connection: close —— 用一次 TCP 建连换正确性，
+	// 这也顺带消掉了 Transport 日志里的 "Unsolicited response on idle HTTP channel"。
+	if !strings.HasPrefix(req.URL.Host, playurlHost) {
+		req.Close = true
 	}
 	for _, h := range headerLines {
 		if k, v, ok := strings.Cut(h, ":"); ok {
@@ -640,22 +659,27 @@ func doFlight(pid string, fn func() (string, error)) (url string, err error) {
 
 // ── 8. 并发解析 buildPlaylist ──
 
-// probePlaylist 是"用前验证"的核心：
-// 拿一个候选地址真拉一次，确认真能返回可播 m3u8 才算有效。
-//   - master 清单：挑最高码率变体，并再验一层，返回变体地址
-//   - 媒体清单：要求至少有一个分片，否则视为空清单（过期/被降级）
-//
-// 第三个返回值是失败原因（HTTP 码 + 响应体开头），排查上游翻脸时靠它定位，
-// 不要退回成只有 bool 的写法。
+// probePlaylist 是"用前验证"的核心：拿一个候选地址真拉一次，再交给
+// validatePlaylistBody 判定是否可播。缓存命中走这里。
 func probePlaylist(playlistURL string) (string, bool, string) {
 	res, err := doGet(clientFollow, playlistURL, []string{"User-Agent: " + miguUA})
 	if err != nil {
 		return "", false, "请求失败: " + err.Error()
 	}
-	text, ok := m3u8Body(res.body)
+	return validatePlaylistBody(res.body, res.status, playlistURL)
+}
+
+// validatePlaylistBody 校验"已经拿到手"的清单正文，不再发请求：
+//   - master 清单：挑最高码率变体，并实拉变体验证，返回变体地址
+//   - 媒体清单：要求至少有一个分片，否则视为空清单（过期/被降级）
+//
+// 第三个返回值是失败原因（HTTP 码 + 响应体开头），排查上游翻脸时靠它定位，
+// 不要退回成只有 bool 的写法。
+func validatePlaylistBody(body string, status int, playlistURL string) (string, bool, string) {
+	text, ok := m3u8Body(body)
 	if !ok {
-		head := truncate(strings.TrimSpace(strings.ReplaceAll(res.body, "\n", " ")), 120)
-		return "", false, fmt.Sprintf("非 m3u8 (http=%d, body=%q)", res.status, head)
+		head := truncate(strings.TrimSpace(strings.ReplaceAll(body, "\n", " ")), 120)
+		return "", false, fmt.Sprintf("非 m3u8 (http=%d, body=%q)", status, head)
 	}
 
 	if strings.Contains(strings.ToUpper(text), "#EXT-X-STREAM-INF") {
@@ -698,11 +722,19 @@ func channelPlayableURL(ch Channel) (string, error) {
 
 	// ② 未命中或已失效：singleflight 保证同 pid 只打一次上游
 	return doFlight(ch.PID, func() (string, error) {
-		final, err := miguResolve(ch.PID)
+		final, body, err := miguResolveChain(ch.PID)
 		if err != nil {
 			return "", err
 		}
-		playable, ok, reason := probePlaylist(final)
+		// 跟链终点已经拿到的正文直接复用，避免对同一地址二次请求（上游会回 400）
+		var playable string
+		var ok bool
+		var reason string
+		if body != "" {
+			playable, ok, reason = validatePlaylistBody(body, http.StatusOK, final)
+		} else {
+			playable, ok, reason = probePlaylist(final)
+		}
 		if !ok {
 			return "", fmt.Errorf("最终清单不可用（%s）: %s", reason, final)
 		}
