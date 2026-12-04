@@ -147,10 +147,9 @@ class AdminFeatureSourceTest {
         assertTrue(server.contains("/play"))
         assertTrue(bridge.contains("Migu.buildPlaylistOnDemand"))
         assertTrue(bridge.contains("Migu.resolveOnDemand"))
-        assertTrue(server.contains("MiguBridge.buildPlaylist"))
+        assertTrue(server.contains("MiguBridge.buildOnDemandPlaylist"))
         // 绑定面与预热
-        assertTrue(bridge.contains("Migu.buildPlaylist"))
-        assertTrue(splash.contains("warmUpMiguKernel"))
+        assertTrue(bridge.contains("Migu.clearCache"))
         // 后台可观测：存活状态 / 内核日志 / 强制重检
         assertTrue(server.contains("/api/migu/status"))
         assertTrue(server.contains("/api/migu/logs"))

@@ -29,11 +29,11 @@ object MiguBridge {
     /** 单台解析（按需入口）：15 分钟内命中缓存直接返回，超期才打上游。 */
     fun resolveOnDemand(id: String): String = Migu.resolveOnDemand(id)
 
-    /** 兼容旧接口：生成全量预解析清单（on-demand 分支不再使用）。 */
-    fun buildPlaylist(): String = Migu.buildPlaylist()
-
     /** 单台解析（id "1"~"84"），便于后台逐个排障。 */
     fun resolveOne(id: String): String = Migu.resolveOne(id)
+
+    /** 清空解析缓存（后台「重新检查」用；下次点台自然冷解析）。 */
+    fun clearCache() = Migu.clearCache()
 
     /** 全部频道最近一次解析结果的 JSON 快照，供后台「存活状态」面板渲染。 */
     fun statusJson(): String = Migu.statusJSON()

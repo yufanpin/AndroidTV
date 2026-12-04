@@ -612,7 +612,29 @@
     if (!dom.miguList) return;
     fetchMiguStatus().then(renderMigu).catch(function () {});
     fetchMiguLogs().then(function (text) {
-      if (dom.miguLog) dom.miguLog.textContent = text || '（暂无日志）';
+      if (!dom.miguLog) return;
+      while (dom.miguLog.firstChild) dom.miguLog.removeChild(dom.miguLog.firstChild);
+      var lines = (text || '').split('\n').filter(function (line) { return line.trim().length > 0; });
+      if (!lines.length) {
+        var empty = document.createElement('div');
+        empty.className = 'logline';
+        empty.textContent = '（暂无日志）';
+        dom.miguLog.appendChild(empty);
+        return;
+      }
+      lines.forEach(function (line) {
+        var level = 'I';
+        if (line.indexOf('[play] ') >= 0 || line.indexOf('[resolve] 解析成功') >= 0) level = 'S';
+        else if (line.indexOf('失败') >= 0 || line.indexOf('error') >= 0) level = 'E';
+        else if (line.indexOf('限流') >= 0 || line.indexOf('重试') >= 0 || line.indexOf('warn') >= 0) level = 'W';
+        else if (line.indexOf('[http]') >= 0) level = 'D';
+        var row = document.createElement('div');
+        row.className = 'logline';
+        row.setAttribute('data-level', level);
+        row.textContent = line;
+        dom.miguLog.appendChild(row);
+      });
+      dom.miguLog.scrollTop = dom.miguLog.scrollHeight;
     }).catch(function () {});
   }
 

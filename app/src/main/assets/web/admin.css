@@ -955,13 +955,22 @@ body.is-loading .hero__title::after {
 
 .migu-log {
   margin: 8px 0 0;
-  max-height: 240px;
+  max-height: min(40vh, 320px);
   overflow: auto;
-  padding: 10px;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.35);
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-family: var(--mono);
   font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-all;
+  line-height: 1.65;
+  overscroll-behavior: contain;
 }
+
+/* 内核日志每行沿用 App 日志的分级配色，颜色与背景统一走主题变量 */
+.migu-log .logline[data-level="I"] { color: var(--text-dim); border-left-color: rgba(76, 141, 255, .35); }
+.migu-log .logline[data-level="S"] { color: var(--text); border-left-color: var(--accent); }
+.migu-log .logline[data-level="W"] { color: var(--warn); border-left-color: var(--warn); }
+.migu-log .logline[data-level="E"] { color: var(--danger); border-left-color: var(--danger); }
+.migu-log .logline[data-level="D"] { color: var(--text-faint); border-left-color: var(--border-strong); }
+

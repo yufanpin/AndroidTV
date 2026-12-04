@@ -94,7 +94,8 @@ class LocalAdminServer(
      */
     private fun miguPlaylistResponse(): Response {
         return runCatching {
-            val body = MiguBridge.buildPlaylist()
+            // 与 /channels.m3u 同构：只拼按需清单，零上游请求
+            val body = MiguBridge.buildOnDemandPlaylist("http://127.0.0.1:5221")
             val response = newFixedLengthResponse(Response.Status.OK, "application/x-mpegURL", body)
             response.addHeader("X-Playlist-Source", "migu-embedded")
             response.addHeader("Cache-Control", "no-store")
@@ -241,13 +242,15 @@ class LocalAdminServer(
             }
 
             "/api/migu/refresh" -> {
-                val result = runCatching { MiguBridge.buildPlaylist() }
+                // 按需模式没有"全量重检"：清掉缓存即可，用户下次点台时会自然重新解析。
+                // 后台存活面板会显示这些台为"未检查"，符合真实状态。
+                val result = runCatching { MiguBridge.clearCache() }
                 val failure = result.exceptionOrNull()
                 if (failure == null) {
-                    respond(session, JSONObject().put("ok", true))
+                    respond(session, JSONObject().put("ok", true).put("mode", "cache-cleared"))
                 } else {
-                    AppLogStore.e("AdminServer", "migu refresh failed", failure)
-                    reject(session, failure.message ?: "解析失败")
+                    AppLogStore.e("AdminServer", "migu clear cache failed", failure)
+                    reject(session, failure.message ?: "清缓存失败")
                 }
             }
 

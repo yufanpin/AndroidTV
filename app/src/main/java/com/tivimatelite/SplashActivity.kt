@@ -21,7 +21,6 @@ class SplashActivity : AppCompatActivity() {
         setContentView(binding.root)
         // 首次启动播种内置订阅源（只写偏好、不联网，约 0ms）；之后一切以后台配置为准
         PlaylistStore.seedDefaultSourceIfNeeded(this)
-        warmUpMiguKernel()
         playSplashAnimation()
         openMainWithDelay()
     }
@@ -41,15 +40,6 @@ class SplashActivity : AppCompatActivity() {
                 .setDuration(420)
                 .start()
         }
-    }
-
-    /**
-     * on-demand 分支：不做全量预热。
-     * 旧分支在这里一次性解析 84 台（4.3s + 84 次上游请求），正是要消除的风控源头。
-     * 现在清单零解析、点台才解析，预热只会把方案打回原形。
-     */
-    private fun warmUpMiguKernel() {
-        // 故意空实现，保留方法名避免动调用点；真需要的预热由点台后的按需缓存承担
     }
 
     private fun openMainWithDelay() {

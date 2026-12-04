@@ -64,8 +64,7 @@ const (
 	// 302 最多跟 6 跳，超过视为异常链路
 	maxRedirectHops = 6
 	// 后台预热刷新周期
-	refreshInterval = time.Hour
-
+	
 	// 单次 HTTP 总超时
 	requestTimeout = 15 * time.Second
 	// 建连超时
@@ -81,8 +80,7 @@ const (
 var (
 	accessToken = envOr("MIGU_TOKEN", placeholderToken) // /list 门禁 token
 	listenAddr  = envOr("MIGU_ADDR", defaultAddr)      // 监听地址，默认 :5560
-	refreshOn   = envBool("MIGU_REFRESH", false) // on-demand：默认不预热，避免启动即打 84 次
-	debugHTTP   = envBool("MIGU_DEBUG", false)         // MIGU_DEBUG=1：逐跳打印请求 URI 与响应码
+		debugHTTP   = envBool("MIGU_DEBUG", false)         // MIGU_DEBUG=1：逐跳打印请求 URI 与响应码
 
 	shanghai       *time.Location // 东八区，init 中加载
 	transport      *http.Transport
@@ -692,7 +690,7 @@ func doFlight(pid string, fn func() (string, error)) (url string, err error) {
 	return url, err
 }
 
-// ── 8. 并发解析 buildPlaylist ──
+// ── 8. 并发/校验工具（按需分支复用）──
 
 // probePlaylist 是"用前验证"的核心：拿一个候选地址真拉一次，再交给
 // validatePlaylistBody 判定是否可播。缓存命中走这里。
@@ -740,116 +738,6 @@ func validatePlaylistBody(body string, status int, playlistURL string) (string, 
 	return playlistURL, true, ""
 }
 
-// channelPlayableURL 是带状态记录的取址入口：外层计时并写入存活状态表，供后台展示。
-func channelPlayableURL(id string, ch Channel) (string, error) {
-	start := time.Now()
-	u, err := resolveChannelPlayable(ch)
-	recordState(id, ch, u, err, time.Since(start).Milliseconds())
-	return u, err
-}
-
-// resolveChannelPlayable 是单台取址主流程：缓存 → 验证 → 单飞重解析。
-func resolveChannelPlayable(ch Channel) (string, error) {
-	start := time.Now()
-
-	// ① 缓存命中：先真拉一次验证（TTL 只是验证间隔，不是信任有效期）
-	if cached, ok := cacheGet(ch.PID); ok {
-		playable, valid, reason := probePlaylist(cached)
-		if valid {
-			cachePut(ch.PID, playable) // 验证通过 → 重置验证间隔
-			log.Printf("[cache] 命中验证通过 %s 耗时=%v", ch.Name, time.Since(start).Round(time.Millisecond))
-			return playable, nil
-		}
-		log.Printf("[cache] 验证失败，失效自愈重解析 %s（%s）", ch.Name, reason)
-	}
-
-	// ② 未命中或已失效：singleflight 保证同 pid 只打一次上游
-	return doFlight(ch.PID, func() (string, error) {
-		final, body, err := miguResolveChain(ch.PID)
-		if err != nil {
-			return "", err
-		}
-		// 跟链终点已经拿到的正文直接复用，避免对同一地址二次请求（上游会回 400）
-		var playable string
-		var ok bool
-		var reason string
-		if body != "" {
-			playable, ok, reason = validatePlaylistBody(body, http.StatusOK, final)
-		} else {
-			playable, ok, reason = probePlaylist(final)
-		}
-		if !ok {
-			return "", fmt.Errorf("最终清单不可用（%s）: %s", reason, final)
-		}
-		cachePut(ch.PID, playable)
-		log.Printf("[resolve] 解析成功 %s pid=%s 耗时=%v", ch.Name, ch.PID, time.Since(start).Round(time.Millisecond))
-		return playable, nil
-	})
-}
-
-// buildPlaylist 并发解析全部频道并拼装 m3u：
-// 信号量限并发 12、WaitGroup 汇合、单频道失败不影响整体（记录后跳过）。
-func buildPlaylist() (string, error) {
-	start := time.Now()
-	total := len(channelOrder)
-
-	urls := make([]string, total)
-	errs := make([]error, total)
-	sem := make(chan struct{}, maxConcurrency)
-	var wg sync.WaitGroup
-
-	for i, id := range channelOrder {
-		ch := channels[id]
-		wg.Add(1)
-		go func(idx int, id string, ch Channel) {
-			defer wg.Done()
-			// 单频道 panic 必须被吸收，否则整个 /list 直接 500
-			defer func() {
-				if r := recover(); r != nil {
-					errs[idx] = fmt.Errorf("panic: %v", r)
-					log.Printf("[resolve] %s panic: %v", ch.Name, r)
-				}
-			}()
-
-			sem <- struct{}{}        // 获取令牌，超出 12 路则排队
-			defer func() { <-sem }() // 归还令牌
-
-			u, err := channelPlayableURL(id, ch)
-			if err != nil {
-				errs[idx] = err
-				log.Printf("[resolve] 失败 %s pid=%s: %v", ch.Name, ch.PID, err)
-				return
-			}
-			urls[idx] = u
-		}(i, id, ch)
-	}
-	wg.Wait()
-
-	var b strings.Builder
-	b.Grow(total*96 + 16)
-	b.WriteString("#EXTM3U\n")
-
-	okCount := 0
-	for i, id := range channelOrder {
-		if errs[i] != nil || urls[i] == "" {
-			continue
-		}
-		ch := channels[id]
-		b.WriteString(`#EXTINF:-1 tvg-id="` + ch.Name + `" group-title="` + ch.Group + `",` + ch.Name + "\n")
-		b.WriteString(urls[i])
-		b.WriteByte('\n')
-		okCount++
-	}
-
-	if okCount == 0 {
-		return "", fmt.Errorf("全部 %d 个频道解析失败", total)
-	}
-	log.Printf("[playlist] 构建完成 成功=%d 失败=%d 总耗时=%v",
-		okCount, total-okCount, time.Since(start).Round(time.Millisecond))
-	return b.String(), nil
-}
-
-// truncate 用于日志展示长 URL，避免刷屏。
 func truncate(s string, max int) string {
 	if len(s) <= max {
 		return s
@@ -904,47 +792,6 @@ func writePlaylist(w http.ResponseWriter, r *http.Request, body string) {
 //
 //	GET /list?token=xxx            → 84 台完整清单
 //	GET /list?token=xxx&id=5       → 单台清单（便于逐个排障）
-func handleList(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		writeText(w, http.StatusMethodNotAllowed, "405 Method Not Allowed")
-		return
-	}
-	if !tokenOK(r) {
-		writeText(w, http.StatusForbidden, "403 Forbidden - token 不匹配")
-		return
-	}
-
-	// 单频道模式：id 不在表内返回 404
-	if id := strings.TrimSpace(r.URL.Query().Get("id")); id != "" {
-		ch, ok := channels[id]
-		if !ok {
-			writeText(w, http.StatusNotFound, "404 - 频道不存在，可用 ID: 1-"+strconv.Itoa(len(channels)))
-			return
-		}
-		u, err := channelPlayableURL(id, ch)
-		if err != nil {
-			log.Printf("[http] 单台解析失败 id=%s %s: %v", id, ch.Name, err)
-			writeText(w, http.StatusBadGateway, "502 Bad Gateway - upstream "+err.Error())
-			return
-		}
-		body := "#EXTM3U\n" +
-			`#EXTINF:-1 tvg-id="` + ch.Name + `" group-title="` + ch.Group + `",` + ch.Name + "\n" +
-			u + "\n"
-		writePlaylist(w, r, body)
-		return
-	}
-
-	body, err := buildPlaylist()
-	if err != nil {
-		log.Printf("[http] /list 失败: %v", err)
-		writeText(w, http.StatusBadGateway, "502 Bad Gateway - upstream "+err.Error())
-		return
-	}
-	writePlaylist(w, r, body)
-}
-
-// handleHealthz 供探活/容器编排使用，不触发任何上游请求。
 func handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -952,22 +799,7 @@ func handleHealthz(w http.ResponseWriter, r *http.Request) {
 	io.WriteString(w, "ok")
 }
 
-// refreshLoop 后台预热：每小时把所有频道走一遍「验证 + 按需重解析」，
 // 让端侧请求永远命中热缓存，避免播放器 6s 级轮询时踩到冷启动。
-func refreshLoop() {
-	ticker := time.NewTicker(refreshInterval)
-	defer ticker.Stop()
-	for range ticker.C {
-		start := time.Now()
-		if _, err := buildPlaylist(); err != nil {
-			log.Printf("[refresh] 后台刷新失败: %v", err)
-			continue
-		}
-		log.Printf("[refresh] 后台刷新完成 耗时=%v", time.Since(start).Round(time.Millisecond))
-	}
-}
-
-// Serve 启动独立 HTTP 服务（CLI 入口调用；Android 内嵌时不使用）。
 func Serve() {
 	mux := http.NewServeMux()
 	// on-demand 分支：/list 出按需清单（零上游请求），/play 才是真正解析入口
@@ -989,12 +821,9 @@ func Serve() {
 	if accessToken == placeholderToken {
 		log.Printf("[warn] 未设置 MIGU_TOKEN，使用占位 token，请以 ?token=%s 访问", placeholderToken)
 	}
-	log.Printf("[boot] migu-lnss 启动 addr=%s 频道=%d 并发=%d 验证间隔=%ds 后台刷新=%v",
-		listenAddr, len(channels), maxConcurrency, cacheTTL, refreshOn)
+	log.Printf("[boot] migu-lnss 启动 addr=%s 频道=%d 并发=%d 缓存=%ds（按需模式，无预热）",
+		listenAddr, len(channels), maxConcurrency, cacheTTL)
 
-	if refreshOn {
-		go refreshLoop()
-	}
 
 	srv := &http.Server{
 		Addr:              listenAddr,
@@ -1020,15 +849,13 @@ func Serve() {
 
 // BuildPlaylist 解析全部频道并返回 m3u 文本。
 // 内部带 900s 缓存与单飞，热态约 1~2s、冷态数秒；调用方应在后台线程执行。
-func BuildPlaylist() (string, error) { return buildPlaylist() }
-
 // ResolveOne 解析单个频道 ID（"1"~"84"），返回可直连播放的地址，供端侧单台排障。
 func ResolveOne(id string) (string, error) {
 	ch, ok := channels[id]
 	if !ok {
 		return "", fmt.Errorf("频道不存在: %s", id)
 	}
-	return channelPlayableURL(id, ch)
+	return resolveOnDemand(ch)
 }
 
 // ChannelCount 返回频道表规模（当前 84），供端侧自检与日志。
@@ -1190,8 +1017,19 @@ func ResolveOnDemand(id string) (string, error) {
 		return "", fmt.Errorf("频道不存在: %s", id)
 	}
 	start := time.Now()
+	if cached, ok := cacheGet(ch.PID); ok {
+		log.Printf("[play] 命中缓存 %s pid=%s -> %s", ch.Name, ch.PID, truncate(cached, 96))
+		recordState(id, ch, cached, nil, time.Since(start).Milliseconds())
+		return cached, nil
+	}
 	u, err := resolveOnDemand(ch)
-	recordState(id, ch, u, err, time.Since(start).Milliseconds())
+	ms := time.Since(start).Milliseconds()
+	if err != nil {
+		log.Printf("[play] 失败 %s pid=%s 耗时=%dms: %v", ch.Name, ch.PID, ms, err)
+	} else {
+		log.Printf("[play] 解析成功 %s pid=%s 耗时=%dms -> %s", ch.Name, ch.PID, ms, truncate(u, 96))
+	}
+	recordState(id, ch, u, err, ms)
 	return u, err
 }
 
@@ -1262,4 +1100,13 @@ func BuildOnDemandListWithHost(r *http.Request) string {
 	}
 	body, _ := BuildPlaylistOnDemand(scheme + "://" + r.Host)
 	return body
+}
+
+// ClearCache 清空全部解析缓存，供后台「重新检查」调用。
+// 按需模式下不做主动重解析：清完后用户下次点台会自然走冷解析并写回缓存。
+func ClearCache() {
+	urlCache.Range(func(key, _ any) bool {
+		urlCache.Delete(key)
+		return true
+	})
 }
