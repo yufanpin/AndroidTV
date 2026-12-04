@@ -801,7 +801,7 @@ func buildPlaylist() (string, error) {
 	for i, id := range channelOrder {
 		ch := channels[id]
 		wg.Add(1)
-		go func(idx int, ch Channel) {
+		go func(idx int, id string, ch Channel) {
 			defer wg.Done()
 			// 单频道 panic 必须被吸收，否则整个 /list 直接 500
 			defer func() {
@@ -821,7 +821,7 @@ func buildPlaylist() (string, error) {
 				return
 			}
 			urls[idx] = u
-		}(i, ch)
+		}(i, id, ch)
 	}
 	wg.Wait()
 

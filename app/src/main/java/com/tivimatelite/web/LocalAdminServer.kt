@@ -125,7 +125,7 @@ class LocalAdminServer(
             }
             .getOrElse { throwable ->
                 AppLogStore.e("AdminServer", "按需解析失败 id=$id", throwable)
-                plain(Response.Status.BAD_GATEWAY, "resolve failed: ${throwable.message}")
+                plain(Response.Status.INTERNAL_ERROR, "resolve failed: ${throwable.message}")
             }
     }
 
