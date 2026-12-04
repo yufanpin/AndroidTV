@@ -140,10 +140,13 @@ class AdminFeatureSourceTest {
 
         // 默认源走进程内伪协议，不再依赖外部 IP
         assertTrue(store.contains("migu-local://"))
-        assertTrue(store.contains("MiguBridge.buildPlaylist"))
+        assertTrue(store.contains("MiguBridge.buildOnDemandPlaylist"))
         assertTrue(store.contains("LEGACY_DEFAULT_URL_PREFIX"))
         // 后台直出 + 外部播放器可订阅
         assertTrue(server.contains("/migu.m3u"))
+        assertTrue(server.contains("/play"))
+        assertTrue(bridge.contains("Migu.buildPlaylistOnDemand"))
+        assertTrue(bridge.contains("Migu.resolveOnDemand"))
         assertTrue(server.contains("MiguBridge.buildPlaylist"))
         // 绑定面与预热
         assertTrue(bridge.contains("Migu.buildPlaylist"))

@@ -278,9 +278,9 @@ object PlaylistStore {
     }
 
     private fun loadFromUrl(url: String): String? {
-        // 进程内源：直接调 Go 内核，零网络、零端口依赖
+        // 进程内源：只拼按需清单（零上游请求）；真正解析发生在播放器请求 /play?id=N 时
         if (url.startsWith(LOCAL_SOURCE_SCHEME)) {
-            return runCatching { MiguBridge.buildPlaylist() }
+            return runCatching { MiguBridge.buildOnDemandPlaylist("http://127.0.0.1:5221") }
                 .onFailure { AppLogStore.w("PlaylistStore", "内嵌解析失败", it) }
                 .getOrNull()
         }

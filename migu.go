@@ -81,7 +81,7 @@ const (
 var (
 	accessToken = envOr("MIGU_TOKEN", placeholderToken) // /list 门禁 token
 	listenAddr  = envOr("MIGU_ADDR", defaultAddr)      // 监听地址，默认 :5560
-	refreshOn   = envBool("MIGU_REFRESH", true)        // 后台每小时预热刷新，默认开
+	refreshOn   = envBool("MIGU_REFRESH", false) // on-demand：默认不预热，避免启动即打 84 次
 	debugHTTP   = envBool("MIGU_DEBUG", false)         // MIGU_DEBUG=1：逐跳打印请求 URI 与响应码
 
 	shanghai       *time.Location // 东八区，init 中加载
@@ -970,7 +970,20 @@ func refreshLoop() {
 // Serve 启动独立 HTTP 服务（CLI 入口调用；Android 内嵌时不使用）。
 func Serve() {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/list", handleList)
+	// on-demand 分支：/list 出按需清单（零上游请求），/play 才是真正解析入口
+	mux.HandleFunc("/list", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			writeText(w, http.StatusMethodNotAllowed, "405 Method Not Allowed")
+			return
+		}
+		if !tokenOK(r) {
+			writeText(w, http.StatusForbidden, "403 Forbidden - token 不匹配")
+			return
+		}
+		writePlaylist(w, r, BuildOnDemandListWithHost(r))
+	})
+	mux.HandleFunc("/play", handleOnDemandPlay)
 	mux.HandleFunc("/healthz", handleHealthz)
 
 	if accessToken == placeholderToken {
@@ -1141,3 +1154,114 @@ var logRingBuf = newLogRing(600)
 
 // LogText 返回内嵌内核最近 maxLines 行日志（<=0 取全部），供 Web 后台展示。
 func LogText(maxLines int) string { return logRingBuf.tail(maxLines) }
+
+// ── 12. 纯按需清单（on-demand 分支）──
+//
+// 与 migu 分支的根本区别：
+//   旧：GET /list 时并发解析 84 台（4.3s），清单里直接给最终 CDN 地址；
+//   新：GET /list 只拼清单（毫秒级），每行 channel URL 指向本机 /play?id=N；
+//       播放器真正请求该行时才解析，命中 15 分钟缓存直接 302 到 CDN。
+//
+// 这样把上游请求从"每台设备启动 84 次"降到"用户实际点了几台就几次"，
+// 大幅降低风控触发概率；代价是首次点台多一次解析（实测 0.3~1s）。
+
+// BuildPlaylistOnDemand 生成按需清单。baseURL 由调用方给（内嵌模式为本机后台地址），
+// 空值回退到 127.0.0.1:5221。
+func BuildPlaylistOnDemand(baseURL string) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = "http://127.0.0.1:5221"
+	}
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n")
+	b.WriteString("#EXTINF:-1 tvg-id=\"MiguTV\" group-title=\"按需\",MiguTV 按需\n")
+	b.WriteString(base + "/play\n")
+	for _, id := range channelOrder {
+		ch := channels[id]
+		b.WriteString(`#EXTINF:-1 tvg-id="` + ch.Name + `" group-title="` + ch.Group + `",` + ch.Name + "\n")
+		b.WriteString(base + "/play?id=" + id + "\n")
+	}
+	return b.String(), nil
+}
+
+// ResolveOnDemand 按需解析单台：TTL 内直接复用缓存，超期才真打上游。
+// 结果写进存活状态表，后台红/绿点即用户实际点过的台。
+func ResolveOnDemand(id string) (string, error) {
+	ch, ok := channels[id]
+	if !ok {
+		return "", fmt.Errorf("频道不存在: %s", id)
+	}
+	start := time.Now()
+	u, err := resolveOnDemand(ch)
+	recordState(id, ch, u, err, time.Since(start).Milliseconds())
+	return u, err
+}
+
+func resolveOnDemand(ch Channel) (string, error) {
+	// ① 纯 TTL 信任：15 分钟内不再验证，直接给缓存地址
+	if cached, ok := cacheGet(ch.PID); ok {
+		return cached, nil
+	}
+	// ② 未命中：singleflight 收敛，解析 + 验证后写缓存
+	return doFlight(ch.PID, func() (string, error) {
+		final, body, err := miguResolveChain(ch.PID)
+		if err != nil {
+			return "", err
+		}
+		var (
+			playable string
+			ok       bool
+			reason   string
+		)
+		if body != "" {
+			playable, ok, reason = validatePlaylistBody(body, http.StatusOK, final)
+		} else {
+			playable, ok, reason = probePlaylist(final)
+		}
+		if !ok {
+			return "", fmt.Errorf("最终清单不可用（%s）: %s", reason, final)
+		}
+		cachePut(ch.PID, playable)
+		return playable, nil
+	})
+}
+
+// handleOnDemandPlay 是独立服务形态下的 /play 端点：解析后 302 到真实 CDN。
+// 内嵌形态下由 Kotlin 的 LocalAdminServer 提供同名路由，逻辑一致。
+func handleOnDemandPlay(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeText(w, http.StatusMethodNotAllowed, "405 Method Not Allowed")
+		return
+	}
+	if !tokenOK(r) {
+		writeText(w, http.StatusForbidden, "403 Forbidden - token 不匹配")
+		return
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeText(w, http.StatusBadRequest, "400 - 缺少 id 参数（1~84）")
+		return
+	}
+	start := time.Now()
+	u, err := ResolveOnDemand(id)
+	if err != nil {
+		log.Printf("[http] /play?id=%s 失败: %v", id, err)
+		writeText(w, http.StatusBadGateway, "502 Bad Gateway - "+err.Error())
+		return
+	}
+	w.Header().Set("Location", u)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Migu-Resolve-Ms", strconv.FormatInt(time.Since(start).Milliseconds(), 10))
+	w.WriteHeader(http.StatusFound)
+}
+
+// BuildOnDemandListWithHost 供独立服务 /list 使用：用请求的 Host 拼 /play 地址。
+func BuildOnDemandListWithHost(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	body, _ := BuildPlaylistOnDemand(scheme + "://" + r.Host)
+	return body
+}

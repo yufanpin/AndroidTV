@@ -23,10 +23,13 @@ object MiguBridge {
     /** 频道表规模（当前 84），供自检与日志。gomobile 把 Go int 映射为 Java long，此处收窄。 */
     fun channelCount(): Int = Migu.channelCount().toInt()
 
-    /**
-     * 生成全量 m3u 清单。
-     * 上游整体不可用或全部频道失败时抛异常，调用方据此回退内置源。
-     */
+    /** 生成按需 m3u 清单：84 行的 streamUrl 全部指向本机 /play?id=N，生成本身零上游请求。 */
+    fun buildOnDemandPlaylist(baseURL: String): String = Migu.buildPlaylistOnDemand(baseURL)
+
+    /** 单台解析（按需入口）：15 分钟内命中缓存直接返回，超期才打上游。 */
+    fun resolveOnDemand(id: String): String = Migu.resolveOnDemand(id)
+
+    /** 兼容旧接口：生成全量预解析清单（on-demand 分支不再使用）。 */
     fun buildPlaylist(): String = Migu.buildPlaylist()
 
     /** 单台解析（id "1"~"84"），便于后台逐个排障。 */

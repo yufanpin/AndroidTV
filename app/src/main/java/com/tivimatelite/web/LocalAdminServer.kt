@@ -71,6 +71,9 @@ class LocalAdminServer(
             "/", "/index.html" -> page("web/index.html")
             "/logs", "/logs.html" -> page("web/logs.html")
             "/api/state" -> api(buildState())
+            // 按需解析入口：播放器点台时才请求；命中缓存直接 302 到 CDN，
+            // 未命中在工作线程现场解析（0.3~1s，不阻塞主线程）。
+            "/play" -> onDemandPlay(session)
             "/api/migu/status" -> rawJson(MiguBridge.statusJson())
             "/api/migu/logs" -> plain(Response.Status.OK, MiguBridge.logsText(queryInt(session, "n", 80)))
             "/logs/raw" -> plain(Response.Status.OK, AppLogStore.dump())
@@ -100,6 +103,30 @@ class LocalAdminServer(
             AppLogStore.e("AdminServer", "migu playlist failed", throwable)
             plain(Response.Status.INTERNAL_ERROR, "migu upstream error: ${throwable.message}")
         }
+    }
+
+    /**
+     * 单台按需解析并 302 到真实 CDN 地址。
+     * 返回 302 而不是代理内容——分片仍由播放器直连 CDN，本服务不占带宽。
+     */
+    private fun onDemandPlay(session: IHTTPSession): Response {
+        val id = param(session, "id")
+        if (id.isEmpty()) {
+            return plain(Response.Status.BAD_REQUEST, "missing id (1~84)")
+        }
+        return runCatching { MiguBridge.resolveOnDemand(id) }
+            .map { target ->
+                val response = newFixedLengthResponse(
+                    Response.Status.REDIRECT, MIME_PLAINTEXT, "redirecting to CDN"
+                )
+                response.addHeader("Location", target)
+                response.addHeader("Cache-Control", "no-store")
+                response
+            }
+            .getOrElse { throwable ->
+                AppLogStore.e("AdminServer", "按需解析失败 id=$id", throwable)
+                plain(Response.Status.BAD_GATEWAY, "resolve failed: ${throwable.message}")
+            }
     }
 
     private fun playlistResponse(): Response {
