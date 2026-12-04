@@ -5,8 +5,6 @@ import android.os.Bundle
 import android.view.View
 import androidx.appcompat.app.AppCompatActivity
 import com.tivimatelite.databinding.ActivitySplashBinding
-import com.tivimatelite.migu.MiguBridge
-import com.tivimatelite.web.AppLogStore
 import com.tivimatelite.web.PlaylistStore
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -46,15 +44,12 @@ class SplashActivity : AppCompatActivity() {
     }
 
     /**
-     * 预热内嵌解析内核：全量解析是秒级阻塞，趁闪屏这 900ms 先跑一遍，
-     * 主界面加载频道时大概率已命中缓存，避免首次进台要等好几秒。
-     * 失败无所谓——真正拉取时还会重试，这里只是"能快则快"。
+     * on-demand 分支：不做全量预热。
+     * 旧分支在这里一次性解析 84 台（4.3s + 84 次上游请求），正是要消除的风控源头。
+     * 现在清单零解析、点台才解析，预热只会把方案打回原形。
      */
     private fun warmUpMiguKernel() {
-        Thread({
-            runCatching { MiguBridge.buildPlaylist() }
-                .onFailure { AppLogStore.w("SplashActivity", "migu 预热失败", it) }
-        }, "migu-prewarm").start()
+        // 故意空实现，保留方法名避免动调用点；真需要的预热由点台后的按需缓存承担
     }
 
     private fun openMainWithDelay() {
