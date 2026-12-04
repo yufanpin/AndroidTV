@@ -1174,8 +1174,6 @@ func BuildPlaylistOnDemand(baseURL string) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString("#EXTM3U\n")
-	b.WriteString("#EXTINF:-1 tvg-id=\"MiguTV\" group-title=\"按需\",MiguTV 按需\n")
-	b.WriteString(base + "/play\n")
 	for _, id := range channelOrder {
 		ch := channels[id]
 		b.WriteString(`#EXTINF:-1 tvg-id="` + ch.Name + `" group-title="` + ch.Group + `",` + ch.Name + "\n")
