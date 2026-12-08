@@ -157,7 +157,60 @@ AAR 缺失时自动启用），兼顾"跟得上最新源码"与"clone 即可构�
 
 ---
 
-## 6. 已知限制
+## 6. 实测验证记录（2026-12-08）
+
+环境：MuMu 12（Android 12 / API 32 / x86_64，ARM 转译），CI 产物 `app-debug.apk`（run `48000176690`）。
+设备特性：`pm list features` **无 `android.hardware.vulkan.*`**、无 Vulkan HAL，但支持 **OpenGL ES 3.2**
+与 `GL_OES_EGL_image_external_essl3`（FSPlayer ES3 零拷贝硬解路径所需）。
+
+### 渲染后端与硬解路径
+
+```
+PlayerManager: createPlayer: FSPlayer renderer=opengl
+FSGLESRenderer: OES setup: essl3=1 legacy=1 shader=300 mediacodec=1 (ES3 context, SDR only)
+FSPlayer: use h264_mediacodec
+FSGLESRenderer: MediaCodec OES consumed: oes_frames=300 cpu_uploads=0
+```
+
+`cpu_uploads=0` + `oes_frames` 持续增长 = MediaCodec 帧经 OES 直采上屏，**零 CPU 拷贝**，
+证明 `video-renderer=opengl` 下硬解路径完整可用（不依赖 Vulkan）。
+
+### 功能逐项验证
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 播放出画 | ✅ | CCTV-04/11/13/03、**北京卫视4K**、**广东卫视4K** 均正常出画（截图确认） |
+| 上下切台 | ✅ | CCTV-04 → CCTV-11 |
+| 左右切线路 | ✅ | `Manual source switch for CCTV-11 to 2/4` |
+| 数字选台 | ✅ | 输入 `061` → `Playing 广东卫视4K source 1/1` |
+| 解码模式切换 | ✅ | `sw` → `software upload: oes_frames=0 cpu_uploads=1`；切回 `auto` → `oes_frames=1 cpu_uploads=0` |
+| 音频增益 | ✅ | `audioGain -> 2.5`，随 `play url=... audioGain=2.5` 下发内核 |
+| 换台浮层 | ✅ | `06 CCTV-05+ · 共 76 个频道 · 线路 1/3` |
+| 网速浮层 | ✅ | `1.85 MB/s` |
+| 诊断浮层 | ✅ | `Detected IP: 10.0.2.15` / `Admin URL: http://10.0.2.15:5220/` / `Active source: 内置源` |
+| 退后台恢复 | ✅ | `resume playback after background: CCTV-03` → `onPrepared` |
+| 连续快速切台 | ✅ | 5 次连切 CCTV-08→09→10 依次 `onPrepared`，无崩溃 |
+| Web 后台 | ✅ | `/api/state` 返回 `gain:1.6` / `decoder:"auto"`；`/audio/gain`、`/decoder/mode` 生效 |
+| 崩溃 | ✅ | 全程无 FATAL / OutOfMemoryError / SIGSEGV |
+
+### 原「已知问题」复测
+
+| 原问题 | 结论 | 依据 |
+|---|---|---|
+| HEVC 4K 硬解不稳定（旧 IJK：`SDL_AMediaCodecJava_dequeueOutputBuffer: Exception`） | **未复现** | 4K 频道硬解下 `oes_frames=300 cpu_uploads=0`；FSPlayer 的 GLES3 后端不走旧 IJK 的 dequeue 异常路径 |
+| HLS timeline 不连续（`fmt=ts2hls` 源 `currentPosition` 卡住） | **未复现** | 内置列表 **187 条线路全部**是 `fmt=ts2hls`；帧差法实测画面持续变化（帧1→2 变化 64.52%，帧2→3 变化 3.88%），证明时间轴在推进，ready-stall 未触发 |
+
+### 未能覆盖的部分（需真机）
+
+1. **S905L3 真机 RAM 占用**：项目目标 ≤60MB。模拟器实测 TOTAL PSS 178MB，但这是 x86_64 上
+   ARM 转译（libhoudini）的开销，**不代表真机 ARM 路径**。
+2. **真机 HEVC 4K 硬解稳定性**：模拟器的 MediaCodec 是软件仿真，真机硬解行为可能不同。
+3. **真机 Vulkan / AHB 能力**：本项目显式 `opengl` 不依赖 Vulkan，故无出画风险，
+   但真机上的 Vulkan 支持情况未测。
+
+---
+
+## 7. 已知限制
 
 1. **CI 构建耗时明显增加**：源码编译内核需 NDK 全量编译 native 层，比下载 AAR 慢约 10–20 分钟。
 2. **首次构建需下载 FFToolChain 预编译库**（FFmpeg Android universal 约 67MB + libass + libyuv），
@@ -169,10 +222,13 @@ AAR 缺失时自动启用），兼顾"跟得上最新源码"与"clone 即可构�
 5. **编译工具链版本需与上游对齐**：NDK `r27c`、CMake `3.22.1` 必须与
    `app/fsplayer-kernel/ijkmedia/wrapper/android/fsplayer/build.gradle` 中的
    `ndkVersion` 一致，否则 CMake 链接会失败。
+6. **数字选台 900ms 提交窗口**：连续按数字键需在 900ms 内完成，否则按已输入的数字提前切台。
+   遥控器连按通常满足；用 adb 逐个 `input keyevent` 测试时因每次调用有约 1s 开销，
+   容易超出窗口导致数字被拆开——这是**测试方法问题，不是应用缺陷**。
 
 ---
 
-## 7. 复现步骤
+## 8. 复现步骤
 
 ```bash
 # 1) 触发云端编译（推分支或手动触发 workflow）
@@ -187,8 +243,13 @@ adb connect 127.0.0.1:16384
 adb -s 127.0.0.1:16384 install -r app-debug.apk
 adb -s 127.0.0.1:16384 shell monkey -p com.tivimatelite 1
 
-# 4) 观察渲染后端与播放状态
-adb -s 127.0.0.1:16384 logcat -d | grep -E "PlayerManager|FSPlayer|gles|vulkan"
+# 4) 观察渲染后端与播放状态（注意用正确的 logcat tag）
+adb -s 127.0.0.1:16384 logcat -s TiviMateLite FSGLESRenderer FSPlayer
+
+# 期望看到：
+#   "PlayerManager: createPlayer: FSPlayer renderer=opengl"
+#   "FSGLESRenderer: OES setup: essl3=1 legacy=1 shader=300 mediacodec=1"
+#   "FSGLESRenderer: MediaCodec OES consumed: oes_frames=300 cpu_uploads=0"
 ```
 
 本地若要自行编译内核（需 JDK 17 + NDK r27c + CMake 3.22.1）：
@@ -205,11 +266,13 @@ cp fsplayer/build/outputs/aar/fsplayer-release.aar ../../../libs/fsplayer.aar
 
 ---
 
-## 8. 相关提交
+## 9. 相关提交
 
 | commit | 说明 |
 |---|---|
 | `6f84d26` | （历史）迁移到 FSPlayer 1.1.1，实验分支 |
 | `a6bc9b5` | （历史）加固：容忍构造失败不崩溃 |
 | `c82db30` | （历史）回退到 IJKPlayer AAR |
-| 本分支 | 再次迁移 FSPlayer：构建期自动解析上游版本 + 显式 GLES3 渲染后端 + 熔断加固 |
+| `c26bbf1` | 迁移 FSPlayer 内核（改包名/类名、显式 GLES3 渲染后端、熔断加固） |
+| `ef64454` | 修复内核 AAR 下载 404 与 API 限流（改走 `releases/download` 直链 + `releases/latest` 重定向解析版本） |
+| `618beec` | 内核源码纳入 git submodule，云端从源码编译（新增 `build-kernel` job） |

@@ -8,7 +8,7 @@
 可在无 Vulkan 驱动的设备（含 S905L3 机顶盒、MuMu 模拟器）上正常出画。
 
 内核源码以 **git submodule** 形式放在 `app/fsplayer-kernel`（默认指向 `yufanpin/fsplayer`），
-云端 CI 直接从这份源码编译出内核 AAR（见「播放内核自动编译」）。
+云端 CI 直接从这份源码编译出内核 AAR（见「构建与运行 → 播放内核自动编译」）。
 
 历史：内核曾经历 Media3/ExoPlayer → IJKPlayer → FSPlayer → 回退 IJKPlayer → 再次迁移 FSPlayer。
 上一次回退的原因是旧版 FSPlayer（1.1.1）Android 端只有 Vulkan 渲染路径、无 GLES 回退；
@@ -191,8 +191,11 @@ adb shell dumpsys meminfo com.tivimatelite
 # CPU/内存实时
 adb shell top -o PID,CPU,RES,ARGS | grep tivimatelite
 
-# 日志过滤
-adb logcat -s PlayerManager MainActivity ChannelSwitcher ReadyStallWatch
+# 日志过滤：应用日志的 logcat tag 是 TiviMateLite（消息内才带 PlayerManager / MainActivity 等前缀）；
+# 内核侧日志的 tag 是 FSPlayer / FSGLESRenderer。
+# 注意 `adb logcat -s PlayerManager` 抓不到——那是消息前缀，不是 tag。
+adb logcat -s TiviMateLite
+adb logcat -s FSPlayer FSGLESRenderer
 
 # 取设备端日志文件（跨 ADB 断开持续存在）
 adb shell cat /data/data/com.tivimatelite/cache/tivimate_diag.txt
@@ -211,10 +214,27 @@ adb uninstall com.tivimatelite
 
 ## 已知问题
 
+### 换核后实测结论（MuMu 12 / Android 12 / x86_64 ARM 转译，2026-12-08）
+
+原 IJK 时期的两个主要问题在 FSPlayer 上**均未复现**：
+
+| 原问题 | 现状 | 依据 |
+|---|---|---|
+| HEVC 4K 硬解不稳定（旧 IJK：`SDL_AMediaCodecJava_dequeueOutputBuffer: Exception`） | 未复现 | 4K 频道硬解下 `oes_frames=300 cpu_uploads=0`；FSPlayer 的 GLES3 后端不走旧 IJK 的 dequeue 异常路径 |
+| HLS timeline 不连续（`fmt=ts2hls` 源 `currentPosition` 卡住） | 未复现 | 内置列表 187 条线路**全部**是 `fmt=ts2hls`；帧差法实测画面持续变化，时间轴正常推进 |
+
+### 仍需真机验证
+
+- **S905L3 真机 RAM 占用**（目标 ≤60MB）：模拟器 TOTAL PSS 178MB 是 x86_64 ARM 转译开销，不代表真机
+- **真机 HEVC 4K 硬解稳定性**：模拟器 MediaCodec 为软件仿真
+- **真机 Vulkan / AHB 能力**：本项目显式 `opengl`，不依赖 Vulkan，无出画风险但未实测
+
+### 设计上的限制
+
 | 优先级 | 问题 | 说明 |
 |---|---|---|
-| P1 | HLS timeline 不连续 | 部分 `fmt=ts2hls` 实时转码源的 `currentPosition` 卡住，由 300s ready-stall 兜底切源 |
-| P2 | 单源频道 | 所有源失败后按 5-15s 递增间隔重试，最多 3 次，之后放弃直到用户切台 |
+| P1 | 单源频道 | 所有源失败后按 5-15s 递增间隔重试，最多 3 次，之后放弃直到用户切台 |
+| P2 | 数字选台 900ms 提交窗口 | 连续按数字键需在 900ms 内完成，否则按已输入数字提前切台 |
 | P3 | ADB keepalive 自动化 | 长测需要后台 keepalive 脚本 |
 
 ---

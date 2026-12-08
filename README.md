@@ -47,15 +47,25 @@ Android TV IPTV 播放器，面向晶晨 S905L3（2GB RAM、Android 9）等低�
 3. 等待任务完成后下载 `TiviMateLite-debug-apk` artifact。
 4. 解压得到 `app-debug.apk`。
 
-CI 配置（`.github/workflows/android.yml`）：JDK 17 + Gradle 8.10.2 + Android SDK platform 35 / build-tools 35.0.0。
-推送 `main` / `master` 或手动触发；构建 debug APK 并运行单元测试。
+CI 配置（`.github/workflows/android.yml`）分两个 job：
 
-本地构建（需 JDK 17）：
+| Job | 作用 |
+|---|---|
+| `build-kernel` | 拉取内核 submodule → 下载 FFmpeg/ass/yuv 的 Android 预编译库 → NDK `r27c` + CMake `3.22.1` 编译出 `fsplayer-release.aar` |
+| `debug-apk` | 下载上一步的 AAR → 构建 debug APK 并运行单元测试 |
+
+推送 `main` / `master` / `fsplayer`、开 PR 或手动触发。
+产物 artifact：`TiviMateLite-debug-apk`（含 `app-debug.apk`）与 `fsplayer-kernel-aar`。
+
+本地构建（需 JDK 17 + Android SDK）：
 
 ```bash
 gradle assembleDebug --no-daemon --stacktrace
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 ```
+
+> 本地构建需要 `app/libs/fsplayer.aar` 就位：缺失时 `app/fsplayer.gradle.kts` 会自动从
+> GitHub Releases 下载上游正式版；要改用本地编译的内核，见「内核版本管理」。
 
 ### 准备直播源
 
@@ -124,10 +134,11 @@ MainActivity（唯一 Activity）
   ├─ ReadyStallWatch：ready-stall / 网速 / 心跳 / 播放列表变更监听
   └─ InputHandler：数字选台缓冲与防抖
 
-PlayerManager（object，全局单例 IjkMediaPlayer）
-  ├─ 懒构造 + 原生库加载失败永久置位（避免重试风暴）
+PlayerManager（object，全局单例 FSPlayer）
+  ├─ 懒构造 + 原生库加载失败永久置位 + playerUnavailable 熔断（避免重试风暴）
   ├─ play()：reset → applyOptions → setSurface → setDataSource → prepareAsync
-  └─ 状态机 IDLE / BUFFERING / READY / ENDED（由 IjkMediaPlayer 回调驱动）
+  │     （FSPlayer 的 reset() 会重建 native 实例，选项必须在 reset 之后下发）
+  └─ 状态机 IDLE / BUFFERING / READY / ENDED（由 FSPlayer 回调驱动）
 
 ChannelSwitcher
   ├─ 频道切换（上下）与线路切换（左右）各自 300ms 防抖
@@ -262,30 +273,40 @@ GitHub Releases 下载上游最新正式版，保证任何人 clone 下来都能
 ```bash
 adb shell dumpsys meminfo com.tivimatelite
 adb shell top -o PID,CPU,RES,ARGS | grep tivimatelite
-adb logcat -s TiviMateLite
 ```
 
 ### 功能验证
 
+应用日志统一走 logcat tag **`TiviMateLite`**（消息内再带类名前缀，如 `PlayerManager:`、
+`MainActivity:`）；文件日志走 tag `FileLogStore`。
+
+> 注意：`adb logcat -s PlayerManager MainActivity` **无效**——这两个是消息前缀而非 logcat tag，
+> 按 tag 过滤抓不到。要先按 tag 过滤再在消息里找关键字：
+
 ```bash
-# 应用日志统一走 tag `TiviMateLite`，消息内再带类名前缀；先按 tag 过滤再 findstr 关键字
 # 切源（左右键）
-adb logcat -s TiviMateLite | findstr "Manual source switch"
+adb logcat -s TiviMateLite | grep "Manual source switch"
 
 # 加载超时
-adb logcat -s TiviMateLite | findstr "Load timeout"
+adb logcat -s TiviMateLite | grep "Load timeout"
 # → "MainActivity: Load timeout (15000ms), trying next source"
 
 # 线路记忆
-adb logcat -s TiviMateLite | findstr "playable hosts"
+adb logcat -s TiviMateLite | grep "playable hosts"
 # → "MainActivity: Removed failed host from playable hosts: http://..."
 
 # 音频增益（Web 后台保存后，链路顺序如下）
-adb logcat -s TiviMateLite | findstr "audioGain"
+adb logcat -s TiviMateLite | grep "audioGain"
 # → "AudioGainPrefs: Audio gain set to 2.2"
 #   "PlayerManager: audioGain -> 2.2"
 #   "MainActivity: Audio gain -> 2.2, replaying current source"
 #   "PlayerManager: play url=... audioGain=2.2"
+
+# 内核侧渲染后端与零拷贝计数（FSPlayer 原生日志，不走 TiviMateLite tag）
+adb logcat -s FSGLESRenderer FSPlayer
+# → "FSGLESRenderer: OES setup: essl3=1 legacy=1 shader=300 mediacodec=1"
+#   "FSGLESRenderer: MediaCodec OES consumed: oes_frames=300 cpu_uploads=0"   ← 硬解零拷贝
+#   "FSGLESRenderer: software upload: oes_frames=0 cpu_uploads=1"              ← 已切软解
 
 # 设备端日志文件（ADB 断开后仍可用）
 adb shell cat /data/data/com.tivimatelite/cache/tivimate_diag.txt
@@ -354,7 +375,7 @@ adb uninstall com.tivimatelite
 
 - AGP 8.7.3 + Kotlin 2.0.21，Gradle 8.10.2
 - `compileSdk = 35`、`targetSdk = 28`（Android 9）、`minSdk = 24`
-- `abiFilters`：`armeabi-v7a` + `arm64-v8a`（FSPlayer AAR 两种原生库均提供）
+- `abiFilters`：`armeabi-v7a` + `arm64-v8a`（内核 AAR 编译时经 `-PabiFilters=arm64-v8a,armeabi-v7a` 指定）
 - ViewBinding + BuildConfig 均已开启，JVM target 17
 
 ### 主要依赖
@@ -363,7 +384,7 @@ adb uninstall com.tivimatelite
 |---|---|---|
 | `androidx.core:core-ktx` | 1.13.1 | Kotlin 扩展 |
 | `androidx.appcompat:appcompat` | 1.7.0 | AppCompat |
-| `fsplayer.aar` | 自动（跟随上游最新） | **播放内核**（构建时从 GitHub Releases 下载，见「内核版本自动跟进」） |
+| `fsplayer.aar` | 跟随 submodule 源码 | **播放内核**（云端 CI 从 `app/fsplayer-kernel` 源码编译，见「内核版本管理」） |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.9.0 | 协程 |
 | `org.nanohttpd:nanohttpd` | 2.3.1 | Web 后台 |
 
@@ -371,14 +392,48 @@ adb uninstall com.tivimatelite
 
 ## 已知问题
 
-- **HEVC 4K 硬解不稳定**（部分设备的 MediaCodec 实例异常）：表现为**有声音、无画面**或画面卡住，
-  logcat 持续刷 `SDL_AMediaCodecJava_dequeueOutputBuffer: Exception`，而播放器仍报 READY、`isPlaying` 为 true，
-  看门狗按状态判断不到。规避：Web 后台把**解码模式**切到「仅软解」后同一路流即可正常出画。
-  该问题与解码开关无关——开关是探测与规避手段。
-- **HLS timeline 不连续**（部分 `fmt=ts2hls` 实时转码源）：`currentPosition` 卡住时，先由 15s 无画面自愈兜底，
-  仍未恢复则 300s ready-stall 切源
-- **单源频道**：所有源失败后按 5-15s 递增间隔重试，最多 3 次，之后放弃直到用户切台
-- **ADB over TCP 约 3 分钟无活动断开**：长测需后台 keepalive
+### 换核后已实测（MuMu 12 / Android 12 / x86_64，ARM 转译）
+
+FSPlayer 内核迁移后逐条复测原有问题，结论如下：
+
+| 原问题 | 现状 | 依据 |
+|---|---|---|
+| **HEVC 4K 硬解不稳定**（旧 IJK 下"有声音无画面"、logcat 刷 `SDL_AMediaCodecJava_dequeueOutputBuffer: Exception`） | **未复现**。硬解下 `北京卫视4K` / `广东卫视4K` 均正常出画，`oes_frames=300 cpu_uploads=0`（MediaCodec 零拷贝） | 换核后该报错路径已不存在；FSPlayer 的 GLES3 后端对 MediaCodec 帧走 OES 直采，不经旧 IJK 的 dequeue 异常路径 |
+| **HLS timeline 不连续**（`fmt=ts2hls` 源 `currentPosition` 卡住） | **未复现**。内置播放列表 187 条线路**全部**是 `fmt=ts2hls` 格式，实测各频道 `currentPosition` 正常推进、看门狗未触发 | 见下方「当前播放列表」说明 |
+| 单源频道重试 | 逻辑未变（5-15s 递增重试，最多 3 次）。实测单源频道 `广东卫视4K`（1/1）正常播放 | — |
+
+### 仍需真机验证（MuMu 无法覆盖）
+
+- **S905L3 真机的 Vulkan 与 AHB 能力**：本项目显式 `video-renderer=opengl`，不依赖 Vulkan，
+  因此无论真机有无 Vulkan HAL 都能出画；但**未在真机上确认过**具体表现。
+- **真机 RAM 占用**：项目目标 ≤60MB。模拟器实测 TOTAL PSS 178MB，但那是 x86_64 上的
+  ARM 转译开销（libhoudini）所致，**不代表真机 ARM 路径的真实占用**，需在 S905L3 上实测。
+- **真机 HEVC 4K 硬解稳定性**：模拟器为软件 MediaCodec 仿真，真机硬解行为可能不同。
+
+### 设计上的已知限制
+
+- **单源频道**：所有源失败后按 5-15s 递增间隔重试，最多 3 次，之后放弃直到用户切台。
+- **数字选台 900ms 提交窗口**：超过 900ms 无输入即按当前已输入的数字切台。
+  连续按数字键需在 900ms 内完成（遥控器连按通常满足）。
+- **ADB over TCP 约 3 分钟无活动断开**：长测需后台 keepalive。
+
+### 当前播放列表
+
+`app/src/main/assets/channels.m3u` 为**简化的两列 CSV**（非标准 M3U），格式：
+
+```text
+频道名,直播地址
+```
+
+例如：
+
+```text
+CCTV-01,http://example.com/live/cctv1.m3u8?fmt=ts2hls
+CCTV-01,http://example.com/live/cctv1-backup.m3u8
+```
+
+同名频道自动合并为一个「频道组」，其下多条地址即为可切换的「线路」；
+内置列表共 **76 个频道组 / 187 条线路**，其中 17 个频道为单源（仅 1 条线路）。
 
 ---
 
