@@ -7,9 +7,9 @@ Android TV IPTV 播放器，面向晶晨 S905L3（2GB RAM、Android 9）等低�
 > 渲染后端显式指定 **OpenGL ES 3**（`video-renderer=opengl`），不依赖 Vulkan，
 > 可在无 Vulkan 驱动的设备（含 S905L3 机顶盒、MuMu 模拟器）上正常出画。
 >
-> **内核自动跟进**：AAR 不走 Maven 坐标（Maven Central 上只有旧版 1.1.1），
-> 而是在构建时由 `app/fsplayer.gradle.kts` 动态解析上游 GitHub Releases 的最新版本并下载。
-> 上游内核更新后，无需改动任何代码，重新触发一次云端编译，产出的 APK 即自带最新内核。
+> **内核源码同仓**：FSPlayer 以 git submodule 形式放在 `app/fsplayer-kernel`，
+> 云端 CI 直接从这份源码编译出内核 AAR。更新内核 = 推进 submodule 指针，
+> 重新触发云端编译，产出的 APK 即为那份源码的内核——不受上游 Release 发布节奏影响。
 
 ---
 
@@ -208,22 +208,37 @@ FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形
 > 未在 `libfsplayer.so` 中注册的选项会被 `av_opt_set_dict` 静默忽略，故代码中已剔除无效项；
 > 上述选项名均已逐一在 so 内核对存在。
 
-### 内核版本自动跟进
+### 内核版本管理
 
-`app/fsplayer.gradle.kts` 在 Gradle 配置期完成内核解析与下载：
+内核源码以 **git submodule** 形式引入 `app/fsplayer-kernel`（默认指向 `yufanpin/fsplayer`），
+云端 CI 分两个 job：
+
+| Job | 作用 |
+|---|---|
+| `build-kernel` | 拉取 submodule（含 FFToolChain 嵌套子模块）→ 下载 FFmpeg/ass/yuv 的 Android 预编译库 → NDK 编译出 `fsplayer-release.aar` |
+| `debug-apk` | 下载上一步的 AAR → 构建 App APK 并跑单元测试 |
+
+因此**更新内核的流程**是：
+
+```bash
+cd app/fsplayer-kernel
+git fetch origin && git checkout origin/main   # 跟到内核最新源码
+cd ../..
+git add app/fsplayer-kernel && git commit -m "chore(kernel): 更新 FSPlayer 到 <版本>"
+git push origin fsplayer                        # 云端编译出新内核的 APK
+```
+
+`app/fsplayer.gradle.kts` 只负责「确保 `app/libs/fsplayer.aar` 存在」：
+CI 已经把源码编译的 AAR 放到位时直接使用（不联网）；AAR 缺失时回退到
+GitHub Releases 下载上游最新正式版，保证任何人 clone 下来都能直接构建。
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `fsplayer.version` | 空（自动） | 锁定具体 tag；设置后忽略自动解析，便于复现与排查 |
-| `fsplayer.repo` | `debugly/fsplayer` | 内核仓库；可改为自己的 fork |
+| `fsplayer.version` | 空（自动） | 锁定下载版本；仅在走下载路径时生效 |
+| `fsplayer.repo` | `debugly/fsplayer` | 下载路径的内核仓库，可改为自己的 fork |
 | `fsplayer.allowPrerelease` | `false` | 是否接受预发布版 |
-| `fsplayer.githubApiHost` | `https://api.github.com` | GitHub API 宿主，便于内网镜像 |
 
-- 解析顺序：锁定版本 → 上游最新正式版 → 网络失败时回退本地已缓存版本（离线兜底）
-- AAR 缓存在 `app/libs/fsplayer.aar`（不入库），版本记于 `app/libs/fsplayer-version.txt`
-- 版本未变则复用缓存，不重复下载 22MB
-- 需要手动刷新到最新版：`gradle :app:updateFsplayer`
-- CI 构建摘要会打印本次实际使用的内核版本
+需要手动刷新下载路径的内核：`gradle :app:updateFsplayer`
 
 ### 关键设计
 

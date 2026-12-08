@@ -5,7 +5,8 @@ on:
     branches:
       - main
       - master
-      # FSPlayer 内核分支：内核上游更新后，在这里重新触发即可产出最新内核的 APK
+      # FSPlayer 内核分支：内核为 git submodule，改 submodule 指针或重新触发
+      # 即可产出对应源码版本的内核 APK
       - fsplayer
     # 打 tag 即出正式包（main 线用 v*，migu 分支用 migu-v*，互不抢同名 Release）
     tags:
@@ -14,9 +15,97 @@ on:
   workflow_dispatch:
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # 播放内核：从 submodule 里的 FSPlayer 源码编译出 AAR。
+  #
+  # 为什么自己编而不下载现成 AAR：这样内核源码与 App 源码在同一个仓库里，
+  # 更新内核只需推进 submodule 指针，云端编译出来的就是那份源码的内核——
+  # 不受上游 Release 发布节奏影响。
+  # ---------------------------------------------------------------------------
+  build-kernel:
+    name: Build FSPlayer kernel (AAR)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          # 子模块指针要能被解析出其 commit，浅克隆足够；编译需要完整源码树，
+          # submodule 本身是完整检出的。
+          fetch-depth: 1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Set up Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          # 必须与 app/fsplayer-kernel/ijkmedia/wrapper/android/fsplayer/build.gradle
+          # 里的 ndkVersion 完全一致
+          ndk-version: r27c
+          add-to-path: true
+          link-to-sdk: true
+
+      - name: Install Android packages
+        run: |
+          sdkmanager "platforms;android-35" "platforms;android-36" \
+                     "build-tools;35.0.0" "cmake;3.22.1"
+          yes | sdkmanager --licenses > /dev/null || true
+
+      # FFToolChain 会把 FFmpeg / libass / libyuv 的 Android 预编译产物下载并解压，
+      # FSPlayer 的 CMake 随后链接这些静态库。这一步只下载、不编译 FFmpeg 源码。
+      - name: Fetch prebuilt FFmpeg / ass / yuv
+        working-directory: app/fsplayer-kernel
+        run: |
+          set -euo pipefail
+          chmod +x FFToolChain/main.sh
+          ./FFToolChain/main.sh install -p android -l 'ass yuv ffmpeg'
+
+      - name: Build FSPlayer AAR
+        working-directory: app/fsplayer-kernel/ijkmedia/wrapper/android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          # ABI 固定为真机需要的两个：arm64-v8a + armeabi-v7a（S905L3 是 32 位 ARM）
+          ./gradlew :fsplayer:assembleRelease --no-daemon --stacktrace \
+            -PabiFilters=arm64-v8a,armeabi-v7a
+
+      - name: Collect kernel AAR
+        run: |
+          set -euo pipefail
+          AAR=$(find app/fsplayer-kernel/ijkmedia/wrapper/android/fsplayer/build/outputs/aar \
+                -name "*.aar" | head -1)
+          test -n "$AAR" || { echo "::error::未找到编译出的 AAR"; exit 1; }
+          mkdir -p app/libs
+          cp "$AAR" app/libs/fsplayer.aar
+          ls -lh app/libs/fsplayer.aar
+          # 记录内核源码版本，便于溯源
+          git -C app/fsplayer-kernel rev-parse HEAD > app/libs/fsplayer-version.txt
+          echo "kernel commit: $(cat app/libs/fsplayer-version.txt)"
+
+      - name: Upload kernel AAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: fsplayer-kernel-aar
+          path: app/libs/fsplayer.aar
+
   debug-apk:
     name: Build debug APK
     runs-on: ubuntu-latest
+    needs: build-kernel
     permissions:
       contents: read
     env:
@@ -37,7 +126,7 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           # The legacy "tools" package was removed from the Google SDK repo;
-          # the action's default (`tools platform-tools`) now fails with
+          # the action's default ("tools platform-tools") now fails with
           # "Failed to find package 'tools'". Only install platform-tools.
           packages: 'platform-tools'
 
@@ -49,16 +138,12 @@ jobs:
       - name: Install Android packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      # 播放内核：FSPlayer 的 AAR 由 app/fsplayer.gradle.kts 在配置期自动从上游
-      # GitHub Releases 解析并下载（取最新正式版）。这里把解析结果打进构建摘要，
-      # 便于确认"这一版 APK 用的是哪个内核"。
-      - name: Resolve FSPlayer kernel version
-        run: |
-          set -euo pipefail
-          echo "::group::FSPlayer kernel"
-          curl -sSL "https://api.github.com/repos/debugly/fsplayer/releases?per_page=5" \
-            | grep -E '"tag_name"|"prerelease"' | head -20
-          echo "::endgroup::"
+      # 复用上一个 job 编出的内核 AAR，避免在本 job 里重复编译内核。
+      - name: Download kernel AAR
+        uses: actions/download-artifact@v4
+        with:
+          name: fsplayer-kernel-aar
+          path: app/libs
 
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace --info
@@ -73,7 +158,7 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      # 把实际使用的内核版本写进构建摘要：一眼看出这版 APK 跟的是哪个 FSPlayer。
+      # 把实际使用的内核版本写进构建摘要：一眼看出这版 APK 跟的是哪份内核源码。
       - name: Report kernel version
         run: |
           set -euo pipefail
@@ -81,8 +166,12 @@ jobs:
           if [ -f app/libs/fsplayer-version.txt ]; then
             VER="$(tr -d '[:space:]' < app/libs/fsplayer-version.txt)"
           fi
-          echo "FSPlayer kernel: $VER" >> "$GITHUB_STEP_SUMMARY"
-          echo "### 播放内核：FSPlayer \`$VER\`" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### 播放内核：FSPlayer（源码编译）"
+            echo ""
+            echo "- 内核源码 commit：\`$VER\`"
+            echo "- 来源：\`app/fsplayer-kernel\`（git submodule）"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # 打 tag 时把 debug APK 发到 GitHub Release。
   release:

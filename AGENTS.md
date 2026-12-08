@@ -3,13 +3,12 @@
 项目：Android TV IPTV 播放器，专为晶晨 S905L3（2GB RAM、Android 9）低端机顶盒打造。
 像素级致敬 TiviMate 架构，RAM 目标 ≤60MB，秒切台，不掉帧。
 
-**播放内核：FSPlayer**（debugly/fsplayer，ijkplayer 的活跃维护后继，基于 FFmpeg 8.x）。
+**播放内核**：FSPlayer（debugly/fsplayer，ijkplayer 的活跃维护后继，基于 FFmpeg 8.x）。
 渲染后端显式指定 **OpenGL ES 3**（`video-renderer=opengl`），不依赖 Vulkan，
 可在无 Vulkan 驱动的设备（含 S905L3 机顶盒、MuMu 模拟器）上正常出画。
 
-AAR **不走 Maven 坐标**：Maven Central 上只有旧版 1.1.1（尚无 GLES3 回退），而 GitHub Releases
-已发布到 1.1.4。改由 `app/fsplayer.gradle.kts` 在构建期动态解析上游最新 Release 并下载到
-`app/libs/fsplayer.aar`（不入库）。**上游内核更新后无需改代码，重新触发云端编译即得最新内核的包。**
+内核源码以 **git submodule** 形式放在 `app/fsplayer-kernel`（默认指向 `yufanpin/fsplayer`），
+云端 CI 直接从这份源码编译出内核 AAR（见「播放内核自动编译」）。
 
 历史：内核曾经历 Media3/ExoPlayer → IJKPlayer → FSPlayer → 回退 IJKPlayer → 再次迁移 FSPlayer。
 上一次回退的原因是旧版 FSPlayer（1.1.1）Android 端只有 Vulkan 渲染路径、无 GLES 回退；
@@ -33,21 +32,28 @@ AAR **不走 Maven 坐标**：Maven Central 上只有旧版 1.1.1（尚无 GLES3
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
+**播放内核自动编译**（云端 CI，两步）：
+
+1. `build-kernel` job：checkout 时带 `submodules: recursive` → 拉取
+   `app/fsplayer-kernel`（FSPlayer 源码，含 FFToolChain 嵌套子模块）→
+   `./FFToolChain/main.sh install -p android -l 'ass yuv ffmpeg'` 下载
+   FFmpeg/libass/libyuv 的 **Android 预编译**产物（不编译 FFmpeg 源码）→
+   NDK `r27c` + CMake `3.22.1` 下
+   `./gradlew :fsplayer:assembleRelease -PabiFilters=arm64-v8a,armeabi-v7a`
+   产出 `fsplayer-release.aar`。
+2. `debug-apk` job：下载上一步的 AAR → 构建 App。
+
+更新内核 = 推进 submodule 指针后推送，CI 自动编出新内核的 APK。
+
 **本地构建前置条件**（否则报 `SDK location not found`）：
 - JDK 17
 - Android SDK，通过环境变量 `ANDROID_HOME`，或在根目录创建 `local.properties` 写 `sdk.dir=...`
   （`local.properties` 已被 gitignore，不要提交）
 - 本机常无 `gradle` 命令，务必用 `gradlew.bat` / `./gradlew`
 
-**播放内核自动下载**：构建时 `app/fsplayer.gradle.kts` 会调用 GitHub API 解析
-`debugly/fsplayer` 的最新正式版 Release，下载 AAR 到 `app/libs/fsplayer.aar`。
-首次构建需联网；版本未变时复用本地缓存。需要手动刷新：
-
-```bash
-./gradlew :app:updateFsplayer
-```
-
-可用 `-Pfsplayer.version=<tag>` 锁定版本、`-Pfsplayer.repo=<owner/name>` 换仓库源。
+**内核 AAR 就位逻辑**（`app/fsplayer.gradle.kts`）：`app/libs/fsplayer.aar` 已存在
+（CI 编译产出或手工拷贝）则直接使用；缺失则回退下载 GitHub Releases 最新正式版，
+保证 clone 下来即可构建。手动刷新下载路径：`./gradlew :app:updateFsplayer`。
 
 CI 位于 `.github/workflows/android.yml`，推送 main/master、开 PR 或手动触发，构建 debug APK 并跑单元测试
 （CI 命令带 `--info`）。

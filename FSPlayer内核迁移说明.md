@@ -3,9 +3,10 @@
 - 更新日期：2026-12-08
 - 分支：`fsplayer`（基于 `main`）
 - 内核来源：<https://github.com/yufanpin/fsplayer>（`debugly/fsplayer` 的 fork，与上游同步）
-- 结论一句话：**本次迁移采用「构建期自动解析上游最新 Release 并下载 AAR」的方式接入 FSPlayer 内核，
-> 渲染后端显式锁定 OpenGL ES 3，绕开了旧版 FSPlayer 的 Vulkan-only 限制；上游内核更新后无需改代码，
-> 重新触发云端编译即产出含最新内核的 APK。**
+- 结论一句话：**本次迁移把 FSPlayer 内核源码以 git submodule 形式纳入本仓库
+> （`app/fsplayer-kernel`），云端 CI 直接从这份源码编译出内核 AAR；渲染后端显式锁定
+> OpenGL ES 3，绕开了旧版 FSPlayer 的 Vulkan-only 限制。更新内核只需推进 submodule 指针，
+> 重新触发云端编译即产出含新内核的 APK。**
 
 ---
 
@@ -51,19 +52,22 @@
 |---|---|
 | 内核包名 | `tv.danmaku.ijk.media.player` → `com.debugly.fsplayer.player` |
 | 主类 | `IjkMediaPlayer` → `FSPlayer` |
-| 依赖方式 | **不走 Maven 坐标**。`app/fsplayer.gradle.kts` 在 Gradle 配置期调 GitHub API 解析 `debugly/fsplayer` 最新正式版 Release，下载 `fsplayer-<tag>.aar` 到 `app/libs/fsplayer.aar` |
+| 内核源码 | **git submodule**：`app/fsplayer-kernel` → <https://github.com/yufanpin/fsplayer>（含 FFToolChain 嵌套子模块） |
+| 依赖方式 | 云端 CI 从 submodule 源码编译出 `fsplayer-release.aar`（NDK r27c + CMake 3.22.1，ABI：arm64-v8a + armeabi-v7a），App 依赖 `app/libs/fsplayer.aar` |
+| 兜底路径 | `app/fsplayer.gradle.kts`：AAR 缺失时回退下载 GitHub Releases 最新正式版，保证 clone 即可构建 |
 | 删除 | `app/libs/ijkplayer-cmake-release.aar`（10MB 二进制，已从版本库移除） |
 | 渲染后端 | 新增 `video-renderer=opengl` 选项 |
 | 熔断加固 | 新增 `playerUnavailable` 标志：构造失败不再上报 `onError`，避免递归重试风暴 |
 | 无需改动 | `MainActivity.kt`、`ChannelSwitcher.kt`、`ReadyStallWatch.kt` 等均只调用 `PlayerManager` 封装 API |
 
 改动文件：
-- `app/fsplayer.gradle.kts`（新增）：版本解析 + AAR 下载 + 缓存 + `updateFsplayer` 任务
+- `app/fsplayer-kernel`（新增 submodule）：FSPlayer 内核源码
+- `app/fsplayer.gradle.kts`（新增）：AAR 就位逻辑（本地优先，下载兜底）
 - `app/build.gradle.kts`：接入上述脚本、依赖改为 `files("libs/fsplayer.aar")`
 - `app/src/main/java/com/tivimatelite/player/PlayerManager.kt`：import / 类型 / 选项前缀 / 渲染后端 / 熔断
 - `app/src/test/java/com/tivimatelite/player/PlayerManagerSourceTest.kt`：断言同步 + 新增渲染后端与熔断断言
-- `.github/workflows/android.yml`：`fsplayer` 分支纳入触发；构建摘要打印实际内核版本
-- `.gitignore`：排除下载的 AAR 与版本标记
+- `.github/workflows/android.yml`：新增 `build-kernel` job（源码编译内核）+ `debug-apk` job 消费其产物
+- `.gitignore`：排除下载的 AAR、版本标记与 submodule 内部构建产物
 
 ---
 
@@ -93,60 +97,78 @@ FSPlayer 的 `reset()` 会**释放并重建 native 实例**，旧选项不会被
 
 ---
 
-## 5. 内核版本自动跟进机制
+## 5. 内核源码同仓与更新流程
 
-这是本次迁移的核心诉求：**上游内核更新后，只要云端编译，出来的就是最新内核的包。**
+这是本次迁移的核心诉求：**内核源码与 App 源码放在同一个仓库，更新内核后只要云端编译，
+出来的就是新内核的包。**
 
-### 工作方式
+### 架构
 
 ```
-Gradle 配置期
-  └─ app/fsplayer.gradle.kts
-       ├─ 查 GitHub API：GET /repos/{repo}/releases?per_page=30
-       ├─ 选版本：锁定值 → 最新正式版（排除 prerelease）→ 网络失败时回退本地缓存版本
-       ├─ 下载 fsplayer-<tag>.aar → app/libs/fsplayer.aar（约 22MB，含 armeabi-v7a + arm64-v8a）
-       └─ 写版本标记 app/libs/fsplayer-version.txt
+AndroidTV 仓库
+├── app/fsplayer-kernel/          ← git submodule → yufanpin/fsplayer
+│   ├── FFToolChain/              ← 嵌套 submodule → MRFFToolChainBuildShell
+│   │     └── 提供 FFmpeg / libass / libyuv 的 Android 预编译产物
+│   └── ijkmedia/wrapper/android/ ← FSPlayer 的 AAR 工程
+└── app/fsplayer.gradle.kts       ← 确保 app/libs/fsplayer.aar 就位
 ```
 
-### 配置项
+### CI 两步
 
-| 配置项 | 默认值 | 说明 |
-|---|---|---|
-| `fsplayer.version` | 空（自动） | 锁定具体 tag，设置后忽略自动解析，便于复现与排查 |
-| `fsplayer.repo` | `debugly/fsplayer` | 内核仓库，可改为自己的 fork（如 `yufanpin/fsplayer`） |
-| `fsplayer.allowPrerelease` | `false` | 是否接受预发布版 |
-| `fsplayer.githubApiHost` | `https://api.github.com` | GitHub API 宿主，便于内网镜像 |
+```
+build-kernel job
+  ├─ checkout --submodules: recursive
+  ├─ 安装 NDK r27c + CMake 3.22.1 + platform 35/36
+  ├─ ./FFToolChain/main.sh install -p android -l 'ass yuv ffmpeg'
+  │     └─ 下载 FFmpeg/libass/libyuv 的 Android 预编译产物（不编译 FFmpeg 源码）
+  ├─ ./gradlew :fsplayer:assembleRelease -PabiFilters=arm64-v8a,armeabi-v7a
+  └─ 产出 fsplayer-release.aar → app/libs/fsplayer.aar
 
-### 使用
+debug-apk job
+  ├─ 下载上一步的 AAR（artifact）
+  ├─ gradle assembleDebug
+  └─ gradle testDebugUnitTest
+```
+
+### 更新内核的操作
 
 ```bash
-# 手动刷新到上游最新内核
-./gradlew :app:updateFsplayer
-
-# 锁定到指定版本（复现问题用）
-./gradlew assembleDebug -Pfsplayer.version=1.1.4
+cd app/fsplayer-kernel
+git fetch origin
+git checkout origin/main          # 跟到内核最新源码
+cd ../..
+git add app/fsplayer-kernel
+git commit -m "chore(kernel): 更新 FSPlayer 源码"
+git push origin fsplayer           # 云端编译，产出新内核的 APK
 ```
 
-### 设计取舍
+### 与「下载 AAR」方案的对比
 
-- **不走 Maven Central**：该仓库上只有 1.1.1，与 Releases 严重滞后，且 1.1.1 尚无 GLES3 回退。
-- **AAR 不入库**：入库就固化了版本，"实时跟进"无从谈起；改为构建期下载 + 版本标记文件，
-  同时 CI 摘要打印本次实际使用的内核版本，便于溯源。
-- **缓存复用**：版本未变则不重复下载 22MB，避免每次构建都对 GitHub API 施压。
-- **离线兜底**：网络不可用且本地已有 AAR 时，回退到本地记录版本，不阻断构建。
+| 维度 | submodule 源码编译（当前方案） | 下载上游 Release AAR（兜底方案） |
+|---|---|---|
+| 内核时效性 | **跟随源码提交**，上游合并即生效 | 受上游发版节奏限制（Maven Central 至今停在 1.1.1） |
+| 可定制性 | 可直接改内核源码（如调 FFmpeg 参数、加特性） | 只能用上游发布的产物 |
+| 构建耗时 | 较长（NDK 编译整个 native 层，约 10–20 分钟） | 快（下载 22MB） |
+| 依赖 | 需 NDK + CMake + 嵌套子模块 | 只需网络 |
+| 网络依赖 | 需下载 FFToolChain 预编译库（约数百 MB） | 需下载 AAR |
+
+当前方案以 submodule 为主路径，下载方案作为兜底（`app/fsplayer.gradle.kts` 中，
+AAR 缺失时自动启用），兼顾"跟得上最新源码"与"clone 即可构建"。
 
 ---
 
 ## 6. 已知限制
 
-1. **首次构建必须联网**（需访问 GitHub API 与 Release 资产）。
-2. **Release 资产名变化**需同步 `app/fsplayer.gradle.kts` 中的匹配规则（当前按 `.aar` 后缀匹配，
-   不写死具体文件名，对上游改名有一定容忍度）。
-3. **Vulkan 直出未启用**：若后续在 S905L3 实机确认 Vulkan + AHB 可用，可将
+1. **CI 构建耗时明显增加**：源码编译内核需 NDK 全量编译 native 层，比下载 AAR 慢约 10–20 分钟。
+2. **首次构建需下载 FFToolChain 预编译库**（FFmpeg Android universal 约 67MB + libass + libyuv），
+   网络不佳时可能失败。
+3. **嵌套 submodule 需递归拉取**：本地若手动编译内核，须
+   `git submodule update --init --recursive`。
+4. **Vulkan 直出未启用**：若后续在 S905L3 实机确认 Vulkan + AHB 可用，可将
    `OPT_VIDEO_RENDERER` 改为 `"auto"` 走 Vulkan 硬解直出（上游保证失败会回退 ES3，风险可控）。
-4. **`fsplayer.repo` 默认指向上游 `debugly/fsplayer`**：若希望优先使用自己的 fork，
-   在 `gradle.properties` 里设 `fsplayer.repo=yufanpin/fsplayer` 即可
-   （前提是该 fork 已发布 Release 资产）。
+5. **编译工具链版本需与上游对齐**：NDK `r27c`、CMake `3.22.1` 必须与
+   `app/fsplayer-kernel/ijkmedia/wrapper/android/fsplayer/build.gradle` 中的
+   `ndkVersion` 一致，否则 CMake 链接会失败。
 
 ---
 
@@ -167,6 +189,18 @@ adb -s 127.0.0.1:16384 shell monkey -p com.tivimatelite 1
 
 # 4) 观察渲染后端与播放状态
 adb -s 127.0.0.1:16384 logcat -d | grep -E "PlayerManager|FSPlayer|gles|vulkan"
+```
+
+本地若要自行编译内核（需 JDK 17 + NDK r27c + CMake 3.22.1）：
+
+```bash
+git submodule update --init --recursive
+cd app/fsplayer-kernel
+./FFToolChain/main.sh install -p android -l 'ass yuv ffmpeg'
+cd ijkmedia/wrapper/android
+./gradlew :fsplayer:assembleRelease -PabiFilters=arm64-v8a,armeabi-v7a
+# 产物拷到 App 模块
+cp fsplayer/build/outputs/aar/fsplayer-release.aar ../../../libs/fsplayer.aar
 ```
 
 ---

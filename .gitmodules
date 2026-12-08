@@ -1,0 +1,3 @@
+[submodule "app/fsplayer-kernel"]
+	path = app/fsplayer-kernel
+	url = https://github.com/yufanpin/fsplayer.git

@@ -1,24 +1,26 @@
 // ---------------------------------------------------------------------------
-// FSPlayer 内核版本解析与 AAR 下载
+// FSPlayer 内核 AAR 的就位逻辑
 //
-// 背景：FSPlayer 的正式分发渠道是 GitHub Releases（AAR 附件）。
-// Maven Central 上只有 1.1.1（且 1.1.1 尚未提供 OpenGL ES 3 回退，对本项目的
-// 无 Vulkan 目标机不可用），而 GitHub Releases 已经发布到 1.1.4。因此本项目
-// 不走 Maven 坐标，而是在构建时动态解析 GitHub Releases 的最新版本并下载 AAR。
+// 内核源码以 git submodule 形式放在 `app/fsplayer-kernel`（yufanpin/fsplayer），
+// 云端 CI 直接从这份源码编译出 AAR——内核源码与 App 源码同仓，更新内核只需
+// 推进 submodule 指针，云端编译产出的 APK 即为那份源码的内核，不受上游
+// Release 发布节奏限制。
 //
-// 好处：上游内核更新后，本项目无需改任何代码，只要重新触发一次云端编译，
-// 出来的 APK 就自带最新内核——满足"实时跟进内核更新"的需求。
+// 本脚本负责「确保 app/libs/fsplayer.aar 存在」：
+//   1. AAR 已就位（CI 从 build-kernel job 下载、或本地手工编译拷贝而来）
+//      → 直接使用，不联网。
+//   2. AAR 缺失 → 回退到 GitHub Releases 下载上游最新正式版，
+//      保证任何人 clone 下来都能直接构建，不被 submodule 编译环境卡住。
 //
 // 版本控制：
-//   - 默认：自动取 GitHub Releases 最新正式版（不含 prerelease）。
-//   - 锁定：在 gradle.properties 里设 fsplayer.version=<tag> 固定版本。
+//   - 默认：优先用本地已编译的内核；缺失时自动取 GitHub Releases 最新正式版。
+//   - 锁定：gradle.properties 里设 fsplayer.version=<tag> 固定下载版本。
 //   - 仓库源：默认 debugly/fsplayer（上游），可用 fsplayer.repo 覆盖为
 //     自己的 fork（如 yufanpin/fsplayer）。
 // ---------------------------------------------------------------------------
 
 import java.net.HttpURLConnection
 import java.net.URI
-import java.util.Locale
 
 /** GitHub API 宿主（可用环境变量覆盖，便于内网镜像或测试）。 */
 val githubApiHost: String = (findProperty("fsplayer.githubApiHost") as String?) ?: "https://api.github.com"
@@ -39,8 +41,11 @@ val fsplayerLibsDir: File = layout.projectDirectory.dir("libs").asFile
 /** 记录实际使用的版本，便于排查"这次编译到底用了哪个内核"。 */
 val fsplayerVersionMarker: File = File(fsplayerLibsDir, "fsplayer-version.txt")
 
+/** 内核 AAR 本体。 */
+val fsplayerAar: File = File(fsplayerLibsDir, "fsplayer.aar")
+
 /**
- * 解析最终要用的内核版本。
+ * 解析最终要用的内核版本（仅在需要下载时使用）。
  *
  * 顺序：
  *   1. gradle.properties 里锁定的版本（最高优先级，便于复现与排查）。
@@ -59,7 +64,7 @@ fun resolveFsplayerVersion(): String {
     return try {
         resolveLatestTag()
     } catch (t: Throwable) {
-        if (localFallback.isNotEmpty() && File(fsplayerLibsDir, "fsplayer.aar").isFile) {
+        if (localFallback.isNotEmpty() && fsplayerAar.isFile) {
             logger.lifecycle(
                 "[fsplayer] 解析最新版本失败（${t.message}），回退到本地已有内核 $localFallback"
             )
@@ -89,8 +94,8 @@ fun resolveLatestTag(): String {
     if (fsplayerAllowPrerelease) {
         // 预发布版无法用 latest 重定向定位，只能查 API 列表。
         val releases = fetchReleases()
-        return releases.firstOrNull { it.isPrerelease }
-            ?: releases.firstOrNull()
+        return releases.firstOrNull { it.isPrerelease }?.tag
+            ?: releases.firstOrNull()?.tag
             ?: throw GradleException("在 $fsplayerRepo 未找到任何 Release")
     }
 
@@ -99,7 +104,7 @@ fun resolveLatestTag(): String {
     } catch (t: Throwable) {
         logger.lifecycle("[fsplayer] latest 重定向解析失败（${t.message}），改用 API 查询")
         val releases = fetchReleases()
-        return releases.firstOrNull { !it.isPrerelease }
+        return releases.firstOrNull { !it.isPrerelease }?.tag
             ?: throw GradleException("在 $fsplayerRepo 未找到正式版 Release")
     }
 }
@@ -294,30 +299,33 @@ fun downloadAarFrom(version: String, assetName: String): File {
 }
 
 // ---------------------------------------------------------------------------
-// 对外暴露：实际使用的内核版本（可被构建产物与日志引用）
+// 确保 app/libs/fsplayer.aar 就位
+//
+// 主路径：AAR 已由 CI 的 build-kernel job（从 submodule 源码编译）或本地
+// 手工编译拷贝而来 → 直接使用，不联网、不校验上游版本。
+// 兜底：AAR 缺失（如只 clone 未编译内核） → 下载 GitHub Releases 最新正式版。
 // ---------------------------------------------------------------------------
-val resolvedFsplayerVersion: String = resolveFsplayerVersion()
-
-val fsplayerAar: File = File(fsplayerLibsDir, "fsplayer.aar")
-val cachedVersion: String = if (fsplayerVersionMarker.isFile) {
-    fsplayerVersionMarker.readText().trim()
+if (fsplayerAar.isFile) {
+    val marker = if (fsplayerVersionMarker.isFile) {
+        fsplayerVersionMarker.readText().trim()
+    } else {
+        "unknown"
+    }
+    logger.lifecycle(
+        "[fsplayer] 使用已就位的内核 AAR（$marker, ${fsplayerAar.length() / 1024 / 1024} MB）"
+    )
 } else {
-    ""
-}
-
-// 缓存命中则跳过下载：每次构建重新拉 22MB 既慢又对 GitHub API 无谓施压。
-if (!fsplayerAar.isFile || cachedVersion != resolvedFsplayerVersion) {
+    val resolvedFsplayerVersion: String = resolveFsplayerVersion()
+    logger.lifecycle("[fsplayer] 未找到已编译内核，改为下载上游正式版 $resolvedFsplayerVersion")
     downloadFsplayerAar(resolvedFsplayerVersion)
-} else {
-    logger.lifecycle("[fsplayer] 复用已缓存内核 $resolvedFsplayerVersion")
 }
 
 // ---------------------------------------------------------------------------
-// Gradle 任务：显式刷新到上游最新内核
+// Gradle 任务：显式刷新到上游最新内核（下载路径专用）
 // ---------------------------------------------------------------------------
 tasks.register("updateFsplayer") {
     group = "build"
-    description = "下载 FSPlayer 上游最新 Release 的 AAR（用于跟进内核更新）"
+    description = "下载 FSPlayer 上游最新 Release 的 AAR（覆盖本地已编译内核）"
     doLast {
         val latest = try {
             resolveLatestTag()
