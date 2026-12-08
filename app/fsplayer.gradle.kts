@@ -57,12 +57,7 @@ fun resolveFsplayerVersion(): String {
     }
 
     return try {
-        val releases = fetchReleases()
-        val picked = releases.firstOrNull { fsplayerAllowPrerelease || !it.isPrerelease }
-        if (picked == null) {
-            throw GradleException("在 $fsplayerRepo 未找到可用的 Release（allowPrerelease=$fsplayerAllowPrerelease）")
-        }
-        picked.tag
+        resolveLatestTag()
     } catch (t: Throwable) {
         if (localFallback.isNotEmpty() && File(fsplayerLibsDir, "fsplayer.aar").isFile) {
             logger.lifecycle(
@@ -76,6 +71,60 @@ fun resolveFsplayerVersion(): String {
                 t
             )
         }
+    }
+}
+
+/**
+ * 解析上游最新正式版 tag。
+ *
+ * 主路径用 `releases/latest` 的 302 重定向：`/releases/latest` 会重定向到
+ * `/releases/tag/<最新正式版>`，从 Location 头取 tag 即可。
+ * **这条路径不消耗 GitHub API 配额**——匿名 API 只有 60 次/小时，CI 共享出口 IP
+ * 极易被限流（实测本地已触发 403 rate limit）。
+ *
+ * 备路径走 API 列表（带 GITHUB_TOKEN 时额度 5000/小时），用于需要 prerelease
+ * 或 latest 重定向不可用时。
+ */
+fun resolveLatestTag(): String {
+    if (fsplayerAllowPrerelease) {
+        // 预发布版无法用 latest 重定向定位，只能查 API 列表。
+        val releases = fetchReleases()
+        return releases.firstOrNull { it.isPrerelease }
+            ?: releases.firstOrNull()
+            ?: throw GradleException("在 $fsplayerRepo 未找到任何 Release")
+    }
+
+    try {
+        return fetchLatestTagByRedirect()
+    } catch (t: Throwable) {
+        logger.lifecycle("[fsplayer] latest 重定向解析失败（${t.message}），改用 API 查询")
+        val releases = fetchReleases()
+        return releases.firstOrNull { !it.isPrerelease }
+            ?: throw GradleException("在 $fsplayerRepo 未找到正式版 Release")
+    }
+}
+
+/** 通过 `releases/latest` 的 302 重定向取最新正式版 tag（不消耗 API 配额）。 */
+fun fetchLatestTagByRedirect(): String {
+    val url = URI("https://github.com/$fsplayerRepo/releases/latest").toURL()
+    val conn = url.openConnection() as HttpURLConnection
+    // 不自动跟随重定向：手动读 Location 头，避免被中间页干扰。
+    conn.instanceFollowRedirects = false
+    conn.setRequestProperty("User-Agent", "TiviMateLite-fsplayer-resolver")
+    conn.connectTimeout = 15_000
+    conn.readTimeout = 15_000
+    try {
+        val status = conn.responseCode
+        if (status !in 300..399) {
+            throw GradleException("期望 3xx 重定向，实际 HTTP $status")
+        }
+        val location = conn.getHeaderField("Location")
+            ?: throw GradleException("重定向响应缺少 Location 头")
+        val tag = location.substringAfterLast('/').substringBefore('?')
+        if (tag.isEmpty()) throw GradleException("无法从 Location 解析 tag：$location")
+        return tag
+    } finally {
+        conn.disconnect()
     }
 }
 
@@ -165,20 +214,47 @@ fun extractString(json: String, key: String): String? {
     return m.groupValues[1]
 }
 
-/** 下载指定 tag 的 AAR 到本地，返回落地文件。 */
+/**
+ * 下载指定 tag 的 AAR 到本地，返回落地文件。
+ *
+ * 下载走 `releases/download/<tag>/<asset>` 直链而非 API 资产端点：
+ * 后者需要 `Accept: application/octet-stream` 且在 CI 共享 IP 下容易被限流返回 403，
+ * 直链稳定且不消耗 API 配额（实测直链 302 → CDN 正常下载）。
+ *
+ * 资产名优先按上游约定推导（`fsplayer-<tag>.aar`，上游历来如此命名），
+ * 推导出的 URL 若 404，再查 API 列表拿真实资产名重试——这样在 API 被限流时
+ * 依然能完成下载。
+ */
 fun downloadFsplayerAar(version: String): File {
-    val releases = fetchReleases()
-    val release = releases.firstOrNull { it.tag == version }
-        ?: throw GradleException("未找到 $fsplayerRepo 的 Release $version")
+    val candidates = buildList {
+        // 首选：上游约定命名
+        add("fsplayer-$version.aar")
+        // 兜底：查 API 拿真实资产名（需要 API 配额，可能失败）
+        runCatching {
+            fetchReleases().firstOrNull { it.tag == version }
+                ?.assets?.firstOrNull { it.endsWith(".aar") }
+        }.getOrNull()?.let { add(it) }
+    }.distinct()
 
-    val assetName = release.assets.firstOrNull { it.endsWith(".aar") }
-        ?: throw GradleException(
-            "Release $version 下没有 AAR 资产（实际资产：${release.assets.joinToString()}）"
-        )
+    var lastError: Throwable? = null
+    for (assetName in candidates) {
+        try {
+            return downloadAarFrom(version, assetName)
+        } catch (t: Throwable) {
+            lastError = t
+            logger.lifecycle("[fsplayer] 资产名 $assetName 下载失败（${t.message}），尝试下一个候选")
+        }
+    }
+    throw GradleException(
+        "[fsplayer] 下载 $version 的 AAR 失败（尝试过：${candidates.joinToString()}）：${lastError?.message}",
+        lastError
+    )
+}
 
+/** 按给定资产名下载 AAR 到 app/libs/fsplayer.aar。 */
+fun downloadAarFrom(version: String, assetName: String): File {
     val downloadUrl = URI(
-        "$githubApiHost/repos/$fsplayerRepo/releases/assets/" +
-            "download/$version/$assetName"
+        "https://github.com/$fsplayerRepo/releases/download/$version/$assetName"
     ).toURL()
 
     fsplayerLibsDir.mkdirs()
@@ -187,11 +263,7 @@ fun downloadFsplayerAar(version: String): File {
 
     logger.lifecycle("[fsplayer] 下载内核 $version ($assetName) ...")
     val conn = downloadUrl.openConnection() as HttpURLConnection
-    conn.setRequestProperty("Accept", "application/octet-stream")
     conn.setRequestProperty("User-Agent", "TiviMateLite-fsplayer-resolver")
-    System.getenv("GITHUB_TOKEN")?.takeIf { it.isNotBlank() }?.let {
-        conn.setRequestProperty("Authorization", "Bearer $it")
-    }
     conn.instanceFollowRedirects = true
     conn.connectTimeout = 30_000
     conn.readTimeout = 120_000
@@ -248,10 +320,7 @@ tasks.register("updateFsplayer") {
     description = "下载 FSPlayer 上游最新 Release 的 AAR（用于跟进内核更新）"
     doLast {
         val latest = try {
-            val releases = fetchReleases()
-            releases.firstOrNull { fsplayerAllowPrerelease || !it.isPrerelease }
-                ?.tag
-                ?: throw GradleException("未找到可用 Release")
+            resolveLatestTag()
         } catch (t: Throwable) {
             throw GradleException("[fsplayer] 获取最新版本失败：${t.message}", t)
         }
