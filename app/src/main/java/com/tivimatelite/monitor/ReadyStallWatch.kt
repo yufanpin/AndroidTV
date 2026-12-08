@@ -89,7 +89,7 @@ class ReadyStallWatch(
 
     /**
      * 轮询 Web 后台落盘的音频增益；值一变就回调，由调用方应用并重播当前频道
-     * （IJK 的 `af` 选项只在 prepare 时读取，不重播不生效）。
+     * （FSPlayer 的 `af` 选项只在 prepare 时读取，不重播不生效）。
      */
     fun startAudioGainWatcher(initialGain: Float) {
         audioGainWatchJob?.cancel()
@@ -108,7 +108,7 @@ class ReadyStallWatch(
 
     /**
      * 轮询 Web 后台的解码模式开关；值一变就回调，由调用方应用并重播当前频道
-     * （IJK 的 mediacodec 选项只在 prepare 时读取）。
+     * （FSPlayer 的 mediacodec 选项只在 prepare 时读取）。
      */
     fun startDecoderModeWatcher(initialMode: String) {
         decoderModeWatchJob?.cancel()

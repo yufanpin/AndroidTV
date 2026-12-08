@@ -193,7 +193,7 @@ class MainActivity : AppCompatActivity() {
             onAudioGainChanged = { newGain ->
                 PlayerManager.setAudioGain(newGain)
                 if (PlayerManager.currentUrl != null && PlayerManager.playWhenReady) {
-                    // IJK 的 af 选项只在 prepare 时读取，播放中必须重播才会套用新增益
+                    // FSPlayer 的 af 选项只在 prepare 时读取，播放中必须重播才会套用新增益
                     AppLogStore.i(TAG, "Audio gain -> $newGain, replaying current source")
                     FileLogStore.i(TAG, "Audio gain -> $newGain, replaying current source")
                     channelSwitcher.playCurrentSource(resetAttempts = true)

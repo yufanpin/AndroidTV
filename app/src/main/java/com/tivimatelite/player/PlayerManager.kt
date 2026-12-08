@@ -80,7 +80,7 @@ object PlayerManager {
     /**
      * 视频解码模式。
      *
-     * 只有两档，因为 IJK 没有"强制硬解"这个能力：`mediacodec=1` 的语义是"允许使用硬解"，
+     * 只有两档，因为内核没有"强制硬解"这个能力：`mediacodec=1` 的语义是"允许使用硬解"，
      * 一旦某路流的编码或设备不支持，它内部会自己退回 ffmpeg 软解，外部关不掉这个回退。
      * 所以对外只暴露"硬解优先"与"仅软解"，后者把 `mediacodec` 关掉，用于排查花屏/黑屏。
      */
@@ -356,7 +356,7 @@ object PlayerManager {
      * 组装 avfilter 音频增益链：`volume=<gain>,alimiter=...`。
      *
      * 返回 null 表示直通：gain<=1.0 时不挂滤镜，避免对本身已足够响的源做无谓限幅。
-     * 语法按 ffmpeg 校验，滤镜名与选项均已在 libfsplayer.so 中确认存在。
+     * 语法按 ffmpeg 校验（内核为 FFmpeg 8.x），滤镜名与选项均已在 libfsplayer.so 中确认存在。
      */
     private fun buildAudioFilterChain(): String? {
         if (audioGain <= 1.0f) return null
