@@ -257,7 +257,7 @@ GitHub Releases 下载上游最新正式版，保证任何人 clone 下来都能
   注意 FSPlayer 的 `reset()` 会重建 native 实例，因此全部选项必须在 `reset()` 之后重新下发，
   否则渲染后端与解码参数会退化为默认值。
   唯一例外是**退后台回前台**：实测 HEVC 4K 在 surface 重建后只 prepare 会得到"READY 但不出帧"的半死状态，
-  故恢复时先 `release()` 再重放（见「退后台自动恢复」）
+  故恢复时先 `release()` 再重放（见上文「功能特性」表的"退后台自动恢复"）
 - **SurfaceView**：裸 `SurfaceView`（`setZOrderMediaOverlay(true)`），直接绑定 `holder.surface`，消除切台黑闪
 - **纯黑背景**：`#000000`，无动画过渡
 - **硬解/原生库异常**：只记录日志不崩溃；原生库加载失败永久置位，避免重试风暴

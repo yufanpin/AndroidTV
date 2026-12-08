@@ -210,6 +210,38 @@ adb shell pm clear com.tivimatelite
 adb uninstall com.tivimatelite
 ```
 
+### 排查渲染后端与硬解路径
+
+FSPlayer 内核侧日志的 tag 与应用日志不同，要单独看：
+
+```bash
+adb logcat -s FSGLESRenderer FSPlayer
+```
+
+关键信号：
+
+| 日志 | 含义 |
+|---|---|
+| `FSGLESRenderer: OES setup: essl3=1 ... mediacodec=1` | ES3 上下文 + MediaCodec 硬解就绪 |
+| `FSGLESRenderer: MediaCodec OES consumed: oes_frames=N cpu_uploads=0` | **硬解零拷贝**（正常表现，N 持续增长） |
+| `FSGLESRenderer: software upload: oes_frames=0 cpu_uploads=N` | 已切软解（`cpu_uploads` 增长） |
+| `PlayerManager: createPlayer: FSPlayer renderer=opengl` | 渲染后端确认为 OpenGL ES 3 |
+
+### 验证播放进度是否推进
+
+内核不直接打印 `currentPosition`，判断"时间轴卡住"可用**帧差法**：
+间隔数秒截两帧，比对画面中部区域的变化像素比例——显著变化说明时间轴在推进。
+
+```bash
+adb shell screencap -p //sdcard/p1.png && adb pull //sdcard/p1.png ./p1.png
+sleep 6
+adb shell screencap -p //sdcard/p2.png && adb pull //sdcard/p2.png ./p2.png
+# 用 Pillow 比对中部区域像素差异
+```
+
+> 注意：Git Bash 下 adb 的 `/sdcard/xxx` 会被路径转换，需 `export MSYS_NO_PATHCONV=1`，
+> 或写成 `//sdcard/xxx`。
+
 ---
 
 ## 已知问题
