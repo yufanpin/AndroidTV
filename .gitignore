@@ -17,6 +17,9 @@ artifact_download/
 # Scratch / debug workspace (never commit)
 temp/
 
+# WorkBuddy 项目记忆（本地工作区数据，不入库）
+.workbuddy/
+
 # FSPlayer 内核 AAR：云端 CI 从 submodule 源码编译产出，或由
 # app/fsplayer.gradle.kts 从上游 Releases 下载。不入库，保证每次构建
 # 都能拿到当期内核。
