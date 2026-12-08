@@ -16,3 +16,9 @@ artifact_download/
 
 # Scratch / debug workspace (never commit)
 temp/
+
+# FSPlayer 内核 AAR：构建时由 app/fsplayer.gradle.kts 自动从上游 Releases 下载。
+# 不入库，保证每次云端编译都能拿到当期最新内核。
+app/libs/fsplayer.aar
+app/libs/fsplayer.aar.tmp
+app/libs/fsplayer-version.txt

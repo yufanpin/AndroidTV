@@ -10,9 +10,11 @@ class PlayerManagerSourceTest {
     }
 
     @Test
-    fun source_uses_ijkplayer_instead_of_media3() {
-        assertTrue(source.contains("IjkMediaPlayer"))
-        assertTrue(source.contains("tv.danmaku.ijk.media.player"))
+    fun source_uses_fsplayer_instead_of_ijkplayer() {
+        assertTrue(source.contains("FSPlayer"))
+        assertTrue(source.contains("com.debugly.fsplayer.player"))
+        // 旧 IJK 内核不应再出现在 import 里
+        assertTrue(!source.contains("import tv.danmaku.ijk.media.player"))
     }
 
     @Test
@@ -65,5 +67,32 @@ class PlayerManagerSourceTest {
         assertTrue(source.contains("fun clampAudioGain"))
         assertTrue(source.contains("fun setAudioGain"))
         assertTrue(source.contains("coerceIn(AUDIO_GAIN_MIN, AUDIO_GAIN_MAX)"))
+    }
+
+    @Test
+    fun source_forces_opengl_renderer() {
+        // 渲染后端必须显式走 OpenGL ES 3：目标机（S905L3 盒子）普遍无 Vulkan HAL，
+        // 而 auto 会先试 Vulkan 再回退，拖慢起播且产生误导性告警。
+        assertTrue(source.contains("\"video-renderer\""))
+        assertTrue(source.contains("OPT_VIDEO_RENDERER = \"opengl\""))
+    }
+
+    @Test
+    fun source_reapplies_options_after_reset() {
+        // FSPlayer 的 reset() 会重建 native 实例，选项必须在 reset 之后重新下发，
+        // 否则渲染后端与解码参数全部退化为默认值。
+        val resetIdx = source.indexOf("p.reset()")
+        val optionsIdx = source.indexOf("applyOptions(p)")
+        assertTrue("play() 中应存在 reset() 调用", resetIdx > 0)
+        assertTrue("applyOptions 必须在 reset() 之后调用", optionsIdx > resetIdx)
+    }
+
+    @Test
+    fun source_has_player_unavailable_circuit_breaker() {
+        // 构造失败属于不可恢复问题，必须熔断，不能上报 onError，
+        // 否则会形成 onError → 切源 → play() → 构造失败 的递归重试风暴。
+        assertTrue(source.contains("playerUnavailable"))
+        assertTrue(source.contains("playerCreationFailed = true"))
+        assertTrue(source.contains("playerUnavailable = true"))
     }
 }

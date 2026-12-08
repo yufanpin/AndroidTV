@@ -5,6 +5,8 @@ on:
     branches:
       - main
       - master
+      # FSPlayer 内核分支：内核上游更新后，在这里重新触发即可产出最新内核的 APK
+      - fsplayer
     # 打 tag 即出正式包（main 线用 v*，migu 分支用 migu-v*，互不抢同名 Release）
     tags:
       - "v*"
@@ -47,6 +49,17 @@ jobs:
       - name: Install Android packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
+      # 播放内核：FSPlayer 的 AAR 由 app/fsplayer.gradle.kts 在配置期自动从上游
+      # GitHub Releases 解析并下载（取最新正式版）。这里把解析结果打进构建摘要，
+      # 便于确认"这一版 APK 用的是哪个内核"。
+      - name: Resolve FSPlayer kernel version
+        run: |
+          set -euo pipefail
+          echo "::group::FSPlayer kernel"
+          curl -sSL "https://api.github.com/repos/debugly/fsplayer/releases?per_page=5" \
+            | grep -E '"tag_name"|"prerelease"' | head -20
+          echo "::endgroup::"
+
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace --info
 
@@ -59,6 +72,17 @@ jobs:
           name: TiviMateLite-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      # 把实际使用的内核版本写进构建摘要：一眼看出这版 APK 跟的是哪个 FSPlayer。
+      - name: Report kernel version
+        run: |
+          set -euo pipefail
+          VER="unknown"
+          if [ -f app/libs/fsplayer-version.txt ]; then
+            VER="$(tr -d '[:space:]' < app/libs/fsplayer-version.txt)"
+          fi
+          echo "FSPlayer kernel: $VER" >> "$GITHUB_STEP_SUMMARY"
+          echo "### 播放内核：FSPlayer \`$VER\`" >> "$GITHUB_STEP_SUMMARY"
 
   # 打 tag 时把 debug APK 发到 GitHub Release。
   release:

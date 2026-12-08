@@ -3,9 +3,13 @@
 Android TV IPTV 播放器，面向晶晨 S905L3（2GB RAM、Android 9）等低端机顶盒。
 像素级致敬 TiviMate 的操作体验，目标常驻内存 ≤60MB、秒切台、不掉帧。
 
-> **播放内核：IJKPlayer**（debugly/ijkplayer k0.8.9 预编译 AAR，OpenGL ES 渲染后端，
-> 自带 `armeabi-v7a` / `arm64-v8a` 原生库）。不依赖 Vulkan，可在无 Vulkan 驱动的设备
-> （含 S905L3 机顶盒、MuMu 模拟器）上正常出画。
+> **播放内核：FSPlayer**（debugly/fsplayer，ijkplayer 的活跃维护后继，基于 FFmpeg 8.x）。
+> 渲染后端显式指定 **OpenGL ES 3**（`video-renderer=opengl`），不依赖 Vulkan，
+> 可在无 Vulkan 驱动的设备（含 S905L3 机顶盒、MuMu 模拟器）上正常出画。
+>
+> **内核自动跟进**：AAR 不走 Maven 坐标（Maven Central 上只有旧版 1.1.1），
+> 而是在构建时由 `app/fsplayer.gradle.kts` 动态解析上游 GitHub Releases 的最新版本并下载。
+> 上游内核更新后，无需改动任何代码，重新触发一次云端编译，产出的 APK 即自带最新内核。
 
 ---
 
@@ -24,7 +28,7 @@ Android TV IPTV 播放器，面向晶晨 S905L3（2GB RAM、Android 9）等低�
 | 上次播放记忆 | 重启后恢复上次频道及其线路 |
 | 换台浮层 | 换台/输号时左下角显示补零序号 + 台名 + `共 N 个频道 · 线路 x/y`，2.4s 自动淡出；数字输入预览用琥珀色强调条，并即时提示"无此频道" |
 | 音频增益（Web 可调） | Web 后台滑块调增益（1.00–3.00 倍，默认 1.60）：avfilter `volume + alimiter` 抬响度且不削波；保存即重播当前频道生效并持久化到 `audio_prefs` |
-| 解码模式可切换 | Web 后台「硬解优先 / 仅软解」两档，落盘 `decoder_prefs`，切换即重播当前频道生效。只做两档：IJK 的 `mediacodec=1` 只是"允许硬解"，不支持时内部必回退软解，外部无法强制 |
+| 解码模式可切换 | Web 后台「硬解优先 / 仅软解」两档，落盘 `decoder_prefs`，切换即重播当前频道生效。只做两档：`mediacodec=1` 只是"允许硬解"，不支持时内部必回退软解，外部无法强制 |
 | Web 后台 | NanoHTTPD（端口 5220）：切换内置/自定义源、增删源、粘贴源、音频增益、解码模式、开机自启开关、实时日志 |
 | 文件日志持久化 | 写入 `cacheDir/tivimate_diag.txt`（512KB 上限），含未捕获异常处理器，ADB 断开后仍可拉取 |
 | 内存日志 | `AppLogStore` 环形缓冲 500 行，供 Web 后台实时查看 |
@@ -165,7 +169,7 @@ FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形
 | `BootReceiver.kt` | 开机自启广播（受 Web 后台开关控制） |
 | `model/Channel.kt` | 频道数据类（name, logoUrl, groupName, streamUrl） |
 | `parser/M3U8Parser.kt` | 流式 M3U8 解析器（`BufferedReader.lineSequence()` + Kotlin Flow） |
-| `player/PlayerManager.kt` | **全局单例 IJKPlayer 封装** + 播放选项 + 状态机 + 事件回调 |
+| `player/PlayerManager.kt` | **全局单例 FSPlayer 封装** + 播放选项 + 状态机 + 事件回调 |
 | `player/PlayableHostStore.kt` | 智能线路记忆（可播放域名集合） |
 | `player/PlaybackHistoryStore.kt` | 上次播放频道/线路持久化 |
 | `switcher/ChannelSwitcher.kt` | 选源、切台/切源防抖、多源故障转移、加载/缓冲超时 |
@@ -183,10 +187,13 @@ FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形
 | `web/FileLogStore.kt` | 文件日志（`cacheDir/tivimate_diag.txt`）+ 未捕获异常处理器 |
 | `web/AppLogStore.kt` | 内存环形缓冲日志（500 行），供 Web 后台查看 |
 
-### 播放内核（IJKPlayer）选项
+### 播放内核（FSPlayer）选项
 
 在 `PlayerManager.applyOptions()` 中设置（category：1=FORMAT, 2=CODEC, 4=PLAYER）：
 
+- **PLAYER（渲染后端）**：`video-renderer=opengl` —— 显式走 OpenGL ES 3，绕开 Vulkan 初始化
+  及其失败回退路径。目标机 S905L3 盒子普遍无 Vulkan HAL，用 `auto` 会先试 Vulkan 再回退，
+  拖慢起播且产生误导性告警
 - **PLAYER**：`mediacodec` 与 `mediacodec-all-videos/-avc/-hevc/-mpeg2/-mpeg4` 硬解，
   `mediacodec-handle-resolution-change`（分辨率切换），`framedrop`（丢帧策略），
   `overlay-format=RV32`，`packet-buffering=0`（低延迟）
@@ -198,11 +205,31 @@ FileLogStore（cacheDir/tivimate_diag.txt）/ AppLogStore（内存 500 行环形
   `gain<=1.0` 直通不挂滤镜（默认 1.60，范围 1.00–3.00，见 `buildAudioFilterChain()`）
 - **CODEC**：`skip_loop_filter=48`（解码加速）
 
-> 未在本 AAR 的 `libijkplayer.so` 中注册的选项会被 `av_opt_set_dict` 静默忽略，故代码中已剔除无效项。
+> 未在 `libfsplayer.so` 中注册的选项会被 `av_opt_set_dict` 静默忽略，故代码中已剔除无效项；
+> 上述选项名均已逐一在 so 内核对存在。
+
+### 内核版本自动跟进
+
+`app/fsplayer.gradle.kts` 在 Gradle 配置期完成内核解析与下载：
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `fsplayer.version` | 空（自动） | 锁定具体 tag；设置后忽略自动解析，便于复现与排查 |
+| `fsplayer.repo` | `debugly/fsplayer` | 内核仓库；可改为自己的 fork |
+| `fsplayer.allowPrerelease` | `false` | 是否接受预发布版 |
+| `fsplayer.githubApiHost` | `https://api.github.com` | GitHub API 宿主，便于内网镜像 |
+
+- 解析顺序：锁定版本 → 上游最新正式版 → 网络失败时回退本地已缓存版本（离线兜底）
+- AAR 缓存在 `app/libs/fsplayer.aar`（不入库），版本记于 `app/libs/fsplayer-version.txt`
+- 版本未变则复用缓存，不重复下载 22MB
+- 需要手动刷新到最新版：`gradle :app:updateFsplayer`
+- CI 构建摘要会打印本次实际使用的内核版本
 
 ### 关键设计
 
-- **单 IJKPlayer 实例**：切台/切源只 `reset()` + 重新 `setDataSource` + `prepareAsync`，不重建播放器。
+- **单 FSPlayer 实例**：切台/切源只 `reset()` + 重新 `setDataSource` + `prepareAsync`，不重建播放器。
+  注意 FSPlayer 的 `reset()` 会重建 native 实例，因此全部选项必须在 `reset()` 之后重新下发，
+  否则渲染后端与解码参数会退化为默认值。
   唯一例外是**退后台回前台**：实测 HEVC 4K 在 surface 重建后只 prepare 会得到"READY 但不出帧"的半死状态，
   故恢复时先 `release()` 再重放（见「退后台自动恢复」）
 - **SurfaceView**：裸 `SurfaceView`（`setZOrderMediaOverlay(true)`），直接绑定 `holder.surface`，消除切台黑闪
@@ -277,7 +304,7 @@ adb forward tcp:5220 tcp:5220
 后台首页提供**音频增益**滑块（`POST /audio/gain`，字段 `gain`，范围 1.00–3.00）：
 
 - 保存后落盘 `audio_prefs`；`ReadyStallWatch` 约每 1.2s 轮询，检测到变化即重播当前频道使新增益生效
-  （IJK 的 `af` 选项只在 prepare 时读取，播放中不重播不生效）；未播放时于下次播放生效。
+  （FSPlayer 的 `af` 选项只在 prepare 时读取，播放中不重播不生效）；未播放时于下次播放生效。
 - 越界值自动钳位（`>3.00→3.00`、`<1.00→1.00`）；非法/空输入被忽略并记一条 `audio/gain ignored` 警告。
 - 开机先应用持久化增益再首次 prepare，确保开机首个频道即带正确滤镜。
 
@@ -312,7 +339,7 @@ adb uninstall com.tivimatelite
 
 - AGP 8.7.3 + Kotlin 2.0.21，Gradle 8.10.2
 - `compileSdk = 35`、`targetSdk = 28`（Android 9）、`minSdk = 24`
-- `abiFilters`：`armeabi-v7a` + `arm64-v8a`（IJKPlayer AAR 两种原生库均提供）
+- `abiFilters`：`armeabi-v7a` + `arm64-v8a`（FSPlayer AAR 两种原生库均提供）
 - ViewBinding + BuildConfig 均已开启，JVM target 17
 
 ### 主要依赖
@@ -321,7 +348,7 @@ adb uninstall com.tivimatelite
 |---|---|---|
 | `androidx.core:core-ktx` | 1.13.1 | Kotlin 扩展 |
 | `androidx.appcompat:appcompat` | 1.7.0 | AppCompat |
-| `ijkplayer-cmake-release.aar` | k0.8.9 | **播放内核**（本地 AAR） |
+| `fsplayer.aar` | 自动（跟随上游最新） | **播放内核**（构建时从 GitHub Releases 下载，见「内核版本自动跟进」） |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | 1.9.0 | 协程 |
 | `org.nanohttpd:nanohttpd` | 2.3.1 | Web 后台 |
 
@@ -330,7 +357,7 @@ adb uninstall com.tivimatelite
 ## 已知问题
 
 - **HEVC 4K 硬解不稳定**（部分设备的 MediaCodec 实例异常）：表现为**有声音、无画面**或画面卡住，
-  logcat 持续刷 `SDL_AMediaCodecJava_dequeueOutputBuffer: Exception`，而 IJK 仍报 READY、`isPlaying` 为 true，
+  logcat 持续刷 `SDL_AMediaCodecJava_dequeueOutputBuffer: Exception`，而播放器仍报 READY、`isPlaying` 为 true，
   看门狗按状态判断不到。规避：Web 后台把**解码模式**切到「仅软解」后同一路流即可正常出画。
   该问题与解码开关无关——开关是探测与规避手段。
 - **HLS timeline 不连续**（部分 `fmt=ts2hls` 实时转码源）：`currentPosition` 卡住时，先由 15s 无画面自愈兜底，
@@ -342,7 +369,7 @@ adb uninstall com.tivimatelite
 
 ## 开发约定
 
-- 仓库根目录 `要求.txt` 为原始架构需求文档（历史，播放内核已由该文档描述的 ExoPlayer 迁移为 IJKPlayer）
+- 仓库根目录 `要求.txt` 为原始架构需求文档（历史，播放内核已由该文档描述的 ExoPlayer 迁移为 IJKPlayer，再迁移为 FSPlayer）
 - `AGENTS.md` 为面向 AI/开发者的精简指南
 - **PowerShell 中 `$pid` 为只读自动变量**，不可赋值，改用 `$currentProcId` 等
 - 修改 `app/build.gradle.kts` 中的 `PLAYLIST_URL` 切换远程直播源

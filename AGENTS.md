@@ -3,10 +3,17 @@
 项目：Android TV IPTV 播放器，专为晶晨 S905L3（2GB RAM、Android 9）低端机顶盒打造。
 像素级致敬 TiviMate 架构，RAM 目标 ≤60MB，秒切台，不掉帧。
 
-**播放内核：IJKPlayer**（debugly/ijkplayer k0.8.9 预编译 AAR，OpenGL ES 渲染，不依赖 Vulkan）。
-AAR 以二进制形式提交在 `app/libs/ijkplayer-cmake-release.aar`（约 10MB，非 Maven 依赖）。
-历史：内核曾经历 Media3/ExoPlayer → IJKPlayer → FSPlayer → 回退 IJKPlayer（FSPlayer 硬依赖
-Vulkan，在无 Vulkan 设备上不可用，详见仓库根目录 `FSPlayer迁移实验报告.md`）。
+**播放内核：FSPlayer**（debugly/fsplayer，ijkplayer 的活跃维护后继，基于 FFmpeg 8.x）。
+渲染后端显式指定 **OpenGL ES 3**（`video-renderer=opengl`），不依赖 Vulkan，
+可在无 Vulkan 驱动的设备（含 S905L3 机顶盒、MuMu 模拟器）上正常出画。
+
+AAR **不走 Maven 坐标**：Maven Central 上只有旧版 1.1.1（尚无 GLES3 回退），而 GitHub Releases
+已发布到 1.1.4。改由 `app/fsplayer.gradle.kts` 在构建期动态解析上游最新 Release 并下载到
+`app/libs/fsplayer.aar`（不入库）。**上游内核更新后无需改代码，重新触发云端编译即得最新内核的包。**
+
+历史：内核曾经历 Media3/ExoPlayer → IJKPlayer → FSPlayer → 回退 IJKPlayer → 再次迁移 FSPlayer。
+上一次回退的原因是旧版 FSPlayer（1.1.1）Android 端只有 Vulkan 渲染路径、无 GLES 回退；
+该限制在上游 1.1.2+ 已修复（新增 OpenGL ES 3 后端与 `video-renderer` 自动回退）。
 
 ---
 
@@ -31,6 +38,16 @@ app/build/outputs/apk/debug/app-debug.apk
 - Android SDK，通过环境变量 `ANDROID_HOME`，或在根目录创建 `local.properties` 写 `sdk.dir=...`
   （`local.properties` 已被 gitignore，不要提交）
 - 本机常无 `gradle` 命令，务必用 `gradlew.bat` / `./gradlew`
+
+**播放内核自动下载**：构建时 `app/fsplayer.gradle.kts` 会调用 GitHub API 解析
+`debugly/fsplayer` 的最新正式版 Release，下载 AAR 到 `app/libs/fsplayer.aar`。
+首次构建需联网；版本未变时复用本地缓存。需要手动刷新：
+
+```bash
+./gradlew :app:updateFsplayer
+```
+
+可用 `-Pfsplayer.version=<tag>` 锁定版本、`-Pfsplayer.repo=<owner/name>` 换仓库源。
 
 CI 位于 `.github/workflows/android.yml`，推送 main/master、开 PR 或手动触发，构建 debug APK 并跑单元测试
 （CI 命令带 `--info`）。
@@ -79,7 +96,7 @@ powershell -c "while(1){sleep 5; adb shell echo alive > $null}"
 | `BootReceiver.kt` | 开机自启广播（受 Web 后台开关控制） |
 | `model/Channel.kt` | 频道数据类（name, logoUrl, groupName, streamUrl） |
 | `parser/M3U8Parser.kt` | 流式 M3U8 解析器，基于 `BufferedReader.lineSequence()` + Kotlin Flow |
-| `player/PlayerManager.kt` | **全局单例 IJKPlayer**（切台不复建，仅 reset + setDataSource + prepareAsync） |
+| `player/PlayerManager.kt` | **全局单例 FSPlayer**（切台不复建，仅 reset + setDataSource + prepareAsync） |
 | `player/PlayableHostStore.kt` | 智能线路记忆（可播放域名集合，SharedPreferences `playable_hosts`） |
 | `player/PlaybackHistoryStore.kt` | SharedPreferences 持久化上次播放的频道/线路 |
 | `switcher/ChannelSwitcher.kt` | 选源、切台/切源防抖、多源故障转移、加载/缓冲超时 |
@@ -98,13 +115,18 @@ powershell -c "while(1){sleep 5; adb shell echo alive > $null}"
 ### 播放器核心设计
 ```
 PlayerManager (object)
-  └─ IjkMediaPlayer (lazy singleton, 原生库加载失败永久置位防重试风暴)
-       ├─ applyOptions: OPT_CATEGORY_PLAYER（mediacodec* 硬解/framedrop/overlay-format）
+  └─ FSPlayer (lazy singleton, 原生库加载失败永久置位 + playerUnavailable 熔断防重试风暴)
+       ├─ applyOptions: OPT_CATEGORY_PLAYER（video-renderer=opengl/mediacodec* 硬解/framedrop
+       │                /overlay-format/packet-buffering/af 音频增益）
        │                OPT_CATEGORY_FORMAT（user_agent/probesize/analyzeduration/reconnect）
        │                OPT_CATEGORY_CODEC（skip_loop_filter）
-       ├─ 状态机: IDLE / BUFFERING / READY / ENDED（由 IjkMediaPlayer 回调驱动）
+       ├─ 状态机: IDLE / BUFFERING / READY / ENDED（由 FSPlayer 回调驱动）
        └─ Events: onError / onStateChanged / onIsPlayingChanged / onVideoSizeChanged
 ```
+
+> **构造失败不报 onError**：FSPlayer 构造失败（原生库缺失 / 渲染后端初始化失败）属不可恢复问题，
+> 置位 `playerUnavailable` 后静默返回 null。早期实验版会走 `onError` 上报，导致
+> `onError → 切源 → play() → 构造失败` 的递归重试风暴（实测 13 次后才停）。
 
 ### 切台 / 切源逻辑
 ```
@@ -142,7 +164,11 @@ PlayerManager (object)
 
 - **UI 纯 Kotlin + XML ViewBinding，禁止 Jetpack Compose / WebView**
 - **纯黑背景（#000000），无动画过渡**
-- **单 IJKPlayer 实例，切台严禁销毁重建**——只 `reset()` + `setDataSource` + `prepareAsync`
+- **单 FSPlayer 实例，切台严禁销毁重建**——只 `reset()` + `setDataSource` + `prepareAsync`
+  （注意 FSPlayer 的 `reset()` 会重建 native 实例，**选项必须在 reset 之后重新下发**，
+  否则渲染后端与解码参数退化为默认值）
+- **渲染后端固定 `video-renderer=opengl`**：目标机普遍无 Vulkan HAL，`auto` 会先试 Vulkan
+  再回退，拖慢起播且产生误导性告警
 - **原生库/解码异常只捕获日志，不崩溃**——构造失败置位 `playerCreationFailed` 避免重试风暴
 - **Glide 强制 `.override(64, 64)` + `DecodeFormat.PREFER_RGB_565`**
 - **列表仅在静止时加载台标**，快速滑动时不加载
@@ -189,7 +215,7 @@ adb uninstall com.tivimatelite
 
 ## 开发者约定
 
-- 仓库根目录下 `要求.txt` 是原始架构需求文档（历史文档，其描述的 ExoPlayer 内核已被 IJKPlayer 取代）
+- 仓库根目录下 `要求.txt` 是原始架构需求文档（历史文档，其描述的 ExoPlayer 内核已被 FSPlayer 取代）
 - `TODO_HANDOFF.txt` 是旧交接文件（历史，内容已过时，以本文件与 README 为准）
 - **PowerShell 中 `$pid` 是只读自动变量**，永远不能赋值，用 `$currentProcId` 代替
 - 修改 `app/build.gradle.kts` 中的 `PLAYLIST_URL` 来切换远程直播源
