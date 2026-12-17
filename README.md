@@ -3,7 +3,7 @@
 Android TV IPTV 播放器，面向晶晨 S905L3（2GB RAM、Android 9）等低端机顶盒。
 像素级致敬 TiviMate 的操作体验，目标常驻内存 ≤60MB、秒切台、不掉帧。
 
-> **分支定位**：`migu` 主线 = 内置咪咕解析内核的发行版，应用名 **MiguTV**，
+> **分支定位**：`migu` 主线 = 内置migu解析内核的发行版，应用名 **MiguTV**，
 > 包名 `com.tivimatelite.migu`（可与 main / parental-control 分支并存）。
 > 架构为**纯按需解析**：清单零上游请求，用户点台才解析并 302 到 CDN，
 > 不依赖外部服务、不需要填 IP。
@@ -83,7 +83,7 @@ gradle assembleDebug --no-daemon --stacktrace
 
 ### 直播源
 
-默认走**进程内咪咕源**（`migu-local://builtin`）：不联网取清单，直接由内嵌 Go 内核生成，
+默认走**进程内migu源**（`migu-local://builtin`）：不联网取清单，直接由内嵌 Go 内核生成，
 84 台全自动，装完即可播。首次启动播种一次，之后在 Web 后台可随意增删改。
 
 需要接外部源时有三条路：
