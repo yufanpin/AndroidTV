@@ -265,7 +265,8 @@ object YspResolver {
                 concat(lp(last5(i3)), concat(lp(last5("null")), concat(lp(last5("null")), lp("-1"))))
             )
         )
-        val gtea = teaCbc(k4, CK_GTEA)
+        // 注意：加密结果后必须拼接 4 字节 hash 尾巴（对应原 v(e(k4))），否则接口返回权限验证失败
+        val gtea = concat(teaCbc(k4, CK_GTEA), be32(hash(k4)))
         val obf = ByteArray(gtea.size) { (gtea[it].toInt() xor CK_GXOR[it and 7].toInt()).toByte() }
         val ckeyPayload = bytesToHex(obf)
 
@@ -277,7 +278,8 @@ object YspResolver {
         System.arraycopy(u6, 0, framed, 2, u6.size)
         writeBe32(framed, 18, hash(framed))
 
-        val tea = teaCbc(framed, CK_TEA)
+        // 同样拼接 4 字节 hash 尾巴（对应原 v(e(bArr4))）
+        val tea = concat(teaCbc(framed, CK_TEA), be32(hash(framed)))
         val xored = ByteArray(tea.size) { (tea[it].toInt() xor CK_XOR[it and 15].toInt()).toByte() }
         val b64 = Base64.getEncoder().encodeToString(xored)
         val g02 = b64.replace('+', '_').replace('/', '-').replace("=", "")
