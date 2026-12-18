@@ -266,7 +266,7 @@ object YspResolver {
             )
         )
         val gtea = teaCbc(k4, CK_GTEA)
-        val obf = ByteArray(gtea.size) { gtea[it] xor CK_GXOR[it and 7] }
+        val obf = ByteArray(gtea.size) { (gtea[it].toInt() xor CK_GXOR[it and 7].toInt()).toByte() }
         val ckeyPayload = bytesToHex(obf)
 
         // ---- 组装 → 长度头 → TEA 加密 → XOR 混淆 → Base64URL ----
@@ -278,7 +278,7 @@ object YspResolver {
         writeBe32(framed, 18, hash(framed))
 
         val tea = teaCbc(framed, CK_TEA)
-        val xored = ByteArray(tea.size) { tea[it] xor CK_XOR[it and 15] }
+        val xored = ByteArray(tea.size) { (tea[it].toInt() xor CK_XOR[it and 15].toInt()).toByte() }
         val b64 = Base64.getEncoder().encodeToString(xored)
         val g02 = b64.replace('+', '_').replace('/', '-').replace("=", "")
 
