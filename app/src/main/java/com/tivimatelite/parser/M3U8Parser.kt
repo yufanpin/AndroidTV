@@ -54,8 +54,9 @@ object M3U8Parser {
         val separator = indexOf(URL_SEPARATOR)
         if (separator <= 0 || separator >= lastIndex) return false
         val urlStart = separator + 1
-        return regionMatches(urlStart, "http://", 0, 7, ignoreCase = true) ||
-            regionMatches(urlStart, "https://", 0, 8, ignoreCase = true)
+        // 标准 http(s) 流，以及 ysp:// 央视频源（由 YspResolver 在播放前解析成真实地址）
+        val schemes = listOf("http://", "https://", "ysp://", "yspweb://", "yspdev://", "cctv://", "webview://")
+        return schemes.any { regionMatches(urlStart, it, 0, it.length, ignoreCase = true) }
     }
 
     private fun parseExtInf(line: String): ExtInfInfo {

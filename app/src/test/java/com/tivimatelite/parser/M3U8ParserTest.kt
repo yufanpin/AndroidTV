@@ -113,6 +113,22 @@ class M3U8ParserTest {
     }
 
     @Test
+    fun `parse ysp and webview channel lines`() = runTest {
+        val m3u = """
+            央视频道,#genre#
+            CCTV1-综合,ysp://600001859
+            CCTV4-中文国际,webview://https://yangshipin.cn/tv/home?pid=600001814
+        """.trimIndent()
+        val input = ByteArrayInputStream(m3u.toByteArray())
+        val result = M3U8Parser.parse(input).toList()
+        assertEquals(2, result.size)
+        assertEquals("CCTV1-综合", result[0].name)
+        assertEquals("ysp://600001859", result[0].streamUrl)
+        assertEquals("CCTV4-中文国际", result[1].name)
+        assertEquals("webview://https://yangshipin.cn/tv/home?pid=600001814", result[1].streamUrl)
+    }
+
+    @Test
     fun `parse multiple EXTINF channels`() = runTest {
         val m3u = """
             #EXTM3U

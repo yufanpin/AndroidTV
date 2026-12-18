@@ -18,6 +18,7 @@ import com.tivimatelite.player.PlayerManager
 import com.tivimatelite.player.PlaybackHistoryStore
 import com.tivimatelite.switcher.ChannelSwitcher
 import com.tivimatelite.ui.ChannelOverlay
+import com.tivimatelite.ysp.YspResolver
 import com.tivimatelite.web.AppLogStore
 import com.tivimatelite.web.AudioGainPrefs
 import com.tivimatelite.web.DecoderPrefs
@@ -28,7 +29,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
@@ -39,6 +42,8 @@ class MainActivity : AppCompatActivity() {
     private var currentSourceIndex = 0
     private var backendInfoHideJob: Job? = null
     private var reloadChannelsJob: Job? = null
+    // YSP 央视频源异步解析任务：快速切台时取消上一次未完成的解析，避免竞态
+    private var yspResolveJob: Job? = null
     private lateinit var inputHandler: InputHandler
     private lateinit var channelOverlay: ChannelOverlay
     private lateinit var channelLoader: ChannelLoader
@@ -63,6 +68,36 @@ class MainActivity : AppCompatActivity() {
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {}
         override fun surfaceDestroyed(holder: SurfaceHolder) {
             PlayerManager.setSurface(null)
+        }
+    }
+
+    /**
+     * 智能播放入口：普通地址直接播放；ysp:// / webview://央视频 源先异步解析成真实 m3u8。
+     * 解析期间保留 ChannelSwitcher 的加载超时（12s），失败则走既有故障转移切下一源。
+     * 快速切台时取消上一次解析，避免旧结果覆盖新频道。
+     */
+    private fun playSmartUrl(url: String) {
+        if (!YspResolver.isYspUrl(url)) {
+            PlayerManager.play(this, url)
+            return
+        }
+        yspResolveJob?.cancel()
+        AppLogStore.i(TAG, "YSP resolving: $url")
+        yspResolveJob = scope.launch {
+            val resolved = try {
+                withTimeout(YSP_RESOLVE_TIMEOUT_MS) { YspResolver.resolve(url) }
+            } catch (t: Throwable) {
+                AppLogStore.w(TAG, "YSP resolve timeout/error: ${t.message}")
+                null
+            }
+            if (!isActive) return@launch
+            if (resolved != null) {
+                AppLogStore.i(TAG, "YSP resolved -> ${resolved.take(160)}")
+                PlayerManager.play(this@MainActivity, resolved)
+            } else {
+                AppLogStore.w(TAG, "YSP resolve failed, failover to next source")
+                channelSwitcher.playNextSourceForCurrentChannel("ysp_resolve_failed")
+            }
         }
     }
 
@@ -154,7 +189,7 @@ class MainActivity : AppCompatActivity() {
             savePlayback = { channelName, sourceIndex, url ->
                 PlaybackHistoryStore.saveLastPlayedChannel(this, channelName, sourceIndex, url)
             },
-            playUrl = { url -> PlayerManager.play(this, url) },
+            playUrl = { url -> playSmartUrl(url) },
             logInfo = { message ->
                 AppLogStore.i(TAG, message)
                 FileLogStore.i(TAG, message)
@@ -498,5 +533,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "MainActivity"
         private const val BACKEND_INFO_AUTO_HIDE_MS = 4000L
         private const val READY_STALL_WARMUP_MS = 60000L
+        // YSP 私有接口解析超时：留出 ChannelSwitcher 15s 加载超时内的余量
+        private const val YSP_RESOLVE_TIMEOUT_MS = 12000L
     }
 }

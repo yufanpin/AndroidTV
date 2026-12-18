@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - ysp
     # 打 tag 即出正式包（main 线用 v*，migu 分支用 migu-v*，互不抢同名 Release）
     tags:
       - "v*"
