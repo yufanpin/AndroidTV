@@ -44,10 +44,17 @@ import (
 //
 // 全部可调参数集中于此：改端口、改并发、改缓存窗口只动这一块。
 const (
-	// appVersion 参与签名前缀（前 8 位）与 X-UP-CLIENT-CHANNEL-ID 拼接
-	appVersion = "2600034600"
-	// signSecret 是 develop202 固定盐，签名第二段 md5 的拼接常量，改动即失效
-	signSecret = "2cac4f2c6c3346a5b34e085725ef7e33migu"
+	// appVersion 参与签名前缀（前 8 位）与 X-UP-CLIENT-CHANNEL-ID 拼接。
+	// 2026-12-15 起咪咕拉黑旧版 2600034600 + appCode 组合（BLACK_APP_OR_TERMINAL），
+	// 上游 develop202/migu_video PR #138 已切到 2600037000 并去掉 appCode，本内核同步。
+	appVersion = "2600037000"
+	// X-UP-CLIENT-CHANNEL-ID 与 appVersion 配套，不能沿用旧值
+	clientChannelID = "2600037000-99000-200300220100002"
+	// signSecret 是 develop202 固定盐，签名第二段 md5 的拼接常量，改动即失效。
+	// 新版通道改用固定 salt + 新 suffix（见 miguApiUrl），与 appVersion 绑定。
+	signSecret = "3ce941cc3cbc40528bfd1c64f9fdf6c0migu0123"
+	// 新版签名盐固定值（旧版是随机 6 位 + "25"）
+	signSalt = "1230024"
 	// miguUA 跟 302 时必须伪装成咪咕客户端 UA，否则可能被拒
 	miguUA = "MiguVideo/6.2.30"
 
@@ -276,33 +283,38 @@ func sortedChannelIDs(m map[string]Channel) []string {
 // develop202 算法：两段 md5 串联
 //
 //	inner = md5(t + pid + appVersion[:8])
-//	sign  = md5(inner + signSecret + salt[:4])
+//	sign  = md5(inner + signSecret)
 //
-// 其中 t 为毫秒时间戳，salt 为 6 位随机数补零 + "25"（共 8 位）。
+// 2026-12-15 起上游切换为新版通道：salt 固定为 1230024，suffix 即 signSecret，
+// 且**必须不带 appCode 请求头**——旧版 appVersion + appCode 组合已被拉黑
+// （code=401 / rid=BLACK_APP_OR_TERMINAL）。仅升版本号而保留 appCode 同样失败，
+// 换成 CHECK_ENCRY_NOT_MATCH，因为签名密钥与 appVersion 绑定。
+//
+// 对照实测（同一 pid）：
+//   旧版 2600034600 + appCode      → 401 BLACK_APP_OR_TERMINAL
+//   新版 2600037000 + 去 appCode   → 200 SUCCESS（拿到 url）
+//   新版 2600037000 + 带 appCode   → 401 BLACK_APP_OR_TERMINAL
+//
 // 换算法只需改本分区，其余分区不感知签名细节。
 func miguApiUrl(pid string) (string, []string) {
 	t := strconv.FormatInt(time.Now().UnixMilli(), 10) // 毫秒时间戳：签名与 URL 必须同值
 	v := appVersion
 	cid := md5Hex(t) // ClientId，仅作请求头画像，不参与签名
 
+	// 注意：**不带 appCode**。咪咕已拉黑该请求头（与 appVersion 的组合）。
 	headers := []string{
 		"AppVersion: " + v,
 		"TerminalId: android",
-		"X-UP-CLIENT-CHANNEL-ID: " + v + "-99000-201600010010028",
+		"X-UP-CLIENT-CHANNEL-ID: " + clientChannelID,
 		"ClientId: " + cid,
 	}
-	// CCTV5 / CCTV5+ 走独立的体育计费通道，带 appCode 反而拿不到地址
-	if pid != "641886683" && pid != "641886773" {
-		headers = append(headers, "appCode: miguvideo_default_android")
-	}
 
-	salt := fmt.Sprintf("%06d", rand.Intn(1000000)) + "25"
-	sign := md5Hex(md5Hex(t+pid+v[:8]) + signSecret + salt[:4])
+	sign := md5Hex(md5Hex(t+pid+v[:8]) + signSecret)
 
 	u := playurlAPI + "?sign=" + sign +
 		"&rateType=3&contId=" + pid +
 		"&timestamp=" + t +
-		"&salt=" + salt +
+		"&salt=" + signSalt +
 		"&flvEnable=true&super4k=true&h265N=true&4kvivid=true&2Kvivid=true&vivid=2"
 	return u, headers
 }
@@ -370,9 +382,14 @@ func ddCalcu(puData, pid string) string {
 
 var puDataRe = regexp.MustCompile(`&puData=([^&]+)`)
 
-// apiResponse 对应 playurl 返回的 JSON 结构：body.urlInfo.url
+// apiResponse 对应 playurl 返回的 JSON 结构。
+// 上游失败时在 code/rid/message 里给出真实原因（如 401 / BLACK_APP_OR_TERMINAL /
+// CHECK_ENCRY_NOT_MATCH），必须透传，否则会被误判为"pid 失效或被风控"而错失修复方向。
 type apiResponse struct {
-	Body struct {
+	Code    string `json:"code"`
+	RID     string `json:"rid"`
+	Message string `json:"message"`
+	Body    struct {
 		URLInfo struct {
 			URL string `json:"url"`
 		} `json:"urlInfo"`
@@ -468,6 +485,13 @@ func requestPlayURL(pid string) (string, error) {
 	}
 	raw := payload.Body.URLInfo.URL
 	if raw == "" {
+		// 上游明确给出错误码时原样透传，便于定位（风控/版本/会员/限流各不相同）。
+		if payload.Code != "" || payload.RID != "" {
+			return "", fmt.Errorf(
+				"playurl 拒绝: code=%s rid=%s message=%s",
+				payload.Code, payload.RID, payload.Message,
+			)
+		}
 		return "", errPlayURLThrottled
 	}
 	return raw, nil
