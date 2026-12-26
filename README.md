@@ -1,4 +1,4 @@
-# TiviMateLite
+# TiviLite
 
 Android TV IPTV 播放器，面向晶晨 S905L3（2GB RAM、Android 9）等低端机顶盒。
 像素级致敬 TiviMate 的操作体验，目标常驻内存 ≤60MB、秒切台、不掉帧。
